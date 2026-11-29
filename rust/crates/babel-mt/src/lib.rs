@@ -683,11 +683,11 @@ impl SiliconFlowTranslator {
                     .collect();
                 let sys = if target_is_zh {
                     format!(
-                        "你是专业字幕同传译员。将用户发来的句子完整意译为自然地道的简体中文，严禁保留日文假名或未译词，外来语片假名按含义译为中文或英文原词。{slang_suffix}前一句仅供语境参考、绝对不要翻译前一句：「{prev_short}」。只输出当前句的简体中文译文。"
+                        "你是专业字幕同传译员。将用户发来的句子完整意译为自然地道的简体中文，严禁保留日文假名或未译词，外来语片假名按含义译为中文或英文原词。即使原文是残缺口语片段或短语，也必须直接照实意译，严禁回复「抱歉」「句子不完整」「无法翻译」或附带「意思是」「可以译为」等任何解释。{slang_suffix}前一句仅供语境参考、绝对不要翻译前一句：「{prev_short}」。只输出当前句的简体中文译文。"
                     )
                 } else {
                     format!(
-                        "You are a subtitle translator. Translate ONLY the user message completely into natural {target_en} (never leave source-language words or kana untranslated).{slang_suffix} Previous line (context only, NEVER translate it): \"{prev_short}\". Output ONLY the translation."
+                        "You are a subtitle translator. Translate ONLY the user message completely into natural {target_en} (never leave source-language words or kana untranslated). Even if the fragment is short or incomplete, translate it directly and NEVER apologize, refuse, or explain.{slang_suffix} Previous line (context only, NEVER translate it): \"{prev_short}\". Output ONLY the translation."
                     )
                 };
                 return serde_json::json!([
@@ -699,11 +699,11 @@ impl SiliconFlowTranslator {
         // Ultra-compact zero-context fast prompt for Draft MT & short/standalone turns (minimizes TTFT!)
         let sys = if target_is_zh {
             format!(
-                "你是专业字幕同传译员。将用户发来的句子完整意译为自然地道的简体中文，严禁保留日文假名或未译词，外来语片假名按含义译为中文或英文原词。{slang_suffix}只输出简体中文译文。"
+                "你是专业字幕同传译员。将用户发来的句子完整意译为自然地道的简体中文，严禁保留日文假名或未译词，外来语片假名按含义译为中文或英文原词。即使原文是残缺口语片段或短语，也必须直接照实意译，严禁回复「抱歉」「句子不完整」「无法翻译」或附带「意思是」「可以译为」等任何解释。{slang_suffix}只输出简体中文译文。"
             )
         } else {
             format!(
-                "Translate the user message completely into natural {target_en} (never leave source-language words or kana untranslated).{slang_suffix} Output ONLY the translation."
+                "Translate the user message completely into natural {target_en} (never leave source-language words or kana untranslated). Even if short or incomplete, translate directly and NEVER apologize, refuse, or explain.{slang_suffix} Output ONLY the translation."
             )
         };
         serde_json::json!([
@@ -808,6 +808,10 @@ impl SiliconFlowTranslator {
             "max_tokens": 96,
             "stream": stream,
         });
+        // Prevent single-character repetition loops (e.g. "爆爆爆爆爆爆爆爆！") on chat LLMs
+        if !self.is_hunyuan_mt_v1() && !self.is_hunyuan_mt_v15() {
+            body["frequency_penalty"] = serde_json::json!(0.25);
+        }
         if self.is_qwen3() {
             if self.is_groq {
                 // Groq Qwen3 disables thinking via `reasoning_effort: "none"` (rejects `enable_thinking`).
@@ -877,7 +881,11 @@ impl SiliconFlowTranslator {
                             continue;
                         }
                         let clean_now = strip_think_tags(&full);
-                        if clean_now.len() > emitted_clean.len()
+                        if !clean_now.starts_with("抱歉")
+                            && !clean_now.starts_with("Sorry")
+                            && !is_llm_refusal_output(&clean_now)
+                            && !has_repetition_hallucination(&clean_now)
+                            && clean_now.len() > emitted_clean.len()
                             && clean_now.starts_with(&emitted_clean)
                         {
                             let suffix = &clean_now[emitted_clean.len()..];
@@ -936,8 +944,31 @@ impl Translator for SiliconFlowTranslator {
         let t0 = Instant::now();
         let msgs = self.build_chat_messages_stream(source_text, target_lang, context);
         match self.call_streaming(msgs, on_token) {
-            Ok(out) if !out.is_empty() => Ok(out),
-            Ok(_) => {
+            Ok(raw_out) => {
+                let sanitized = sanitize_translation_output(&raw_out, source_text);
+                if !sanitized.is_empty() {
+                    return Ok(sanitized);
+                }
+                if !raw_out.trim().is_empty() {
+                    warn!(
+                        "[CLOUD_MT_GUARD] rejected hallucination/refusal provider={} model={} src={:?} raw={:?}",
+                        self.provider, self.model, source_text, raw_out
+                    );
+                    // If the LLM output a repetition loop hallucination (e.g. "爆爆爆爆..."),
+                    // try local fallback; if it was an LLM refusal on a tiny fragment, return empty.
+                    if has_repetition_hallucination(&raw_out) {
+                        if let Some(fb) = &self.fallback {
+                            return fb.translate_streaming(
+                                source_text,
+                                source_lang,
+                                target_lang,
+                                context,
+                                on_token,
+                            );
+                        }
+                    }
+                    return Ok(String::new());
+                }
                 warn!(
                     "[CLOUD_MT_EMPTY] provider={} model={} ms={} fallback={}",
                     self.provider,
@@ -988,15 +1019,20 @@ impl Translator for SiliconFlowTranslator {
     ) -> Result<String> {
         let msgs = self.build_chat_messages_lookback(source_text, target_lang, lookback);
         match self.call_blocking(msgs) {
-            Ok(out) if !out.is_empty() => Ok(out),
-            Ok(_) => {
-                if let Some(fb) = &self.fallback {
-                    return fb.refine_translation_with_context(
-                        source_text,
-                        source_lang,
-                        target_lang,
-                        lookback,
-                    );
+            Ok(raw_out) => {
+                let sanitized = sanitize_translation_output(&raw_out, source_text);
+                if !sanitized.is_empty() {
+                    return Ok(sanitized);
+                }
+                if raw_out.trim().is_empty() {
+                    if let Some(fb) = &self.fallback {
+                        return fb.refine_translation_with_context(
+                            source_text,
+                            source_lang,
+                            target_lang,
+                            lookback,
+                        );
+                    }
                 }
                 Ok(String::new())
             }
@@ -1123,6 +1159,135 @@ fn strip_think_tags(raw: &str) -> String {
         .to_string()
 }
 
+/// Detects severe character/n-gram repetition hallucination loops (e.g. `"爆爆爆爆爆爆爆爆！"`).
+pub fn has_repetition_hallucination(text: &str) -> bool {
+    let chars: Vec<char> = text
+        .chars()
+        .filter(|c| !c.is_whitespace() && !c.is_ascii_punctuation())
+        .collect();
+    if chars.len() < 5 {
+        return false;
+    }
+    // 1) Any single non-punctuation character repeated >= 5 consecutive times
+    let mut run = 1usize;
+    for i in 1..chars.len() {
+        if chars[i] == chars[i - 1] && chars[i] != '。' && chars[i] != '…' && chars[i] != '—' {
+            run += 1;
+            if run >= 5 {
+                return true;
+            }
+        } else {
+            run = 1;
+        }
+    }
+    // 2) Any 2..=6 char motif repeated >= 4 consecutive times
+    for pat_len in 2..=6 {
+        if chars.len() < pat_len * 4 {
+            continue;
+        }
+        let mut i = 0;
+        while i + pat_len * 4 <= chars.len() {
+            let pat = &chars[i..i + pat_len];
+            let mut reps = 1usize;
+            while i + (reps + 1) * pat_len <= chars.len()
+                && &chars[i + reps * pat_len..i + (reps + 1) * pat_len] == pat
+            {
+                reps += 1;
+                if reps >= 4 {
+                    return true;
+                }
+            }
+            i += 1;
+        }
+    }
+    false
+}
+
+/// Detects LLM meta-refusal / apology outputs when handed a short or incomplete spoken fragment
+/// (e.g. `"抱歉，句子不完整。请提供完整的句子进行翻译。"`).
+pub fn is_llm_refusal_output(text: &str) -> bool {
+    let trimmed = text.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    let lower = trimmed.to_lowercase();
+    const REFUSAL_PATTERNS: &[&str] = &[
+        "抱歉，句子不完整",
+        "抱歉,句子不完整",
+        "抱歉，您的句子不完整",
+        "请提供完整的句子",
+        "请提供更多上下文",
+        "这句话不完整",
+        "句子不完整，无法翻译",
+        "句子不完整,无法翻译",
+        "无法进行翻译",
+        "无法准确翻译",
+        "没有提供需要翻译",
+        "sorry, the sentence is incomplete",
+        "please provide a complete sentence",
+        "cannot translate",
+        "incomplete sentence",
+    ];
+    REFUSAL_PATTERNS.iter().any(|p| lower.contains(p))
+}
+
+/// Final post-output translation guardrail:
+/// - Rejects LLM refusal/apology messages (never pollutes subtitles!)
+/// - Rejects repetition hallucination loops (e.g. `"爆爆爆爆爆爆爆爆！"`)
+/// - Cleans inline dictionary meta-explanations (`"xxx 意思是...可以译为：yyy"` -> keeps clean translation!)
+/// - Strips stray Cyrillic glitches unless source text itself contains Cyrillic
+pub fn sanitize_translation_output(raw: &str, source_text: &str) -> String {
+    let mut s = strip_think_tags(raw);
+    if s.is_empty() || is_llm_refusal_output(&s) || has_repetition_hallucination(&s) {
+        return String::new();
+    }
+
+    // Repair inline dictionary meta-explanations like:
+    // "这家伙是现金交易，人缘很好， nobody bothers him 意思是没有人打扰他，可以译为：没有人招惹他。"
+    // -> "这家伙是现金交易，人缘很好，没有人招惹他。"
+    for marker in ["可以译为：", "可以译为:", "可以翻译为：", "可以翻译为:", "可译为：", "可译为:"] {
+        if let Some(m_idx) = s.find(marker) {
+            let after = s[m_idx + marker.len()..].trim();
+            let before = &s[..m_idx];
+            if let Some(explain_idx) = before.rfind("意思是") {
+                // Cut back to the punctuation right before the quoted source phrase + "意思是"
+                let prefix_region = &before[..explain_idx];
+                let clean_prefix = prefix_region
+                    .rfind(|c: char| matches!(c, '，' | '。' | ',' | '.' | '；' | ';'))
+                    .map(|p| {
+                        let ch_len = prefix_region[p..]
+                            .chars()
+                            .next()
+                            .map(|c| c.len_utf8())
+                            .unwrap_or(1);
+                        &prefix_region[..p + ch_len]
+                    })
+                    .unwrap_or("")
+                    .trim();
+                s = if clean_prefix.is_empty() {
+                    after.to_string()
+                } else {
+                    format!("{clean_prefix}{after}")
+                };
+                break;
+            }
+        }
+    }
+
+    // Strip stray Cyrillic tokens (e.g., Qwen2.5 glitch `"布鲁斯айд大道"`) when source has no Cyrillic.
+    let source_has_cyrillic = source_text
+        .chars()
+        .any(|c| ('\u{0400}'..='\u{04FF}').contains(&c));
+    if !source_has_cyrillic && s.chars().any(|c| ('\u{0400}'..='\u{04FF}').contains(&c)) {
+        s = s
+            .chars()
+            .filter(|c| !('\u{0400}'..='\u{04FF}').contains(c))
+            .collect();
+    }
+
+    s.trim().to_string()
+}
+
 #[cfg(test)]
 mod prompt_unit_tests {
     use super::*;
@@ -1178,6 +1343,36 @@ mod prompt_unit_tests {
         assert_eq!(
             strip_think_tags("译文：系统崩溃了。（注：根据上下文推测）"),
             "系统崩溃了。"
+        );
+    }
+
+    #[test]
+    fn rejects_llm_refusals_repetitions_meta_explanations_and_stray_cyrillic() {
+        assert_eq!(
+            sanitize_translation_output("抱歉，句子不完整。请提供完整的句子进行翻译。", "The"),
+            ""
+        );
+        assert_eq!(
+            sanitize_translation_output("这句话不完整，无法翻译。请提供完整的句子。", "The"),
+            ""
+        );
+        assert_eq!(
+            sanitize_translation_output("爆爆爆爆爆爆爆爆！", "オールマイト。"),
+            ""
+        );
+        assert!(has_repetition_hallucination("哈哈哈哈哈哈哈哈"));
+        assert!(has_repetition_hallucination("好的好的好的好的"));
+        assert!(!has_repetition_hallucination("他有自己的码头和私人船只。"));
+        assert_eq!(
+            sanitize_translation_output(
+                "这家伙是现金交易，人缘很好， nobody bothers him 意思是没有人打扰他，可以译为：没有人招惹他。",
+                "This dude has paid cash. He's well respected. Nobody bothers him"
+            ),
+            "这家伙是现金交易，人缘很好，没有人招惹他。"
+        );
+        assert_eq!(
+            sanitize_translation_output("布鲁斯айд大道51街", "51st in Brookside Boulevard."),
+            "布鲁斯大道51街"
         );
     }
 

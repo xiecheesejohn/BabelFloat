@@ -6,16 +6,21 @@ enum AudioSourceKind {
       v == 'microphone' ? AudioSourceKind.microphone : AudioSourceKind.system;
 
   String get labelZh => this == AudioSourceKind.system ? '系统' : '我';
+  String label(bool isEn) =>
+      isEn ? (this == AudioSourceKind.system ? 'Sys' : 'Me') : labelZh;
 }
 
 enum AudioCaptureMode {
-  systemOnly('system_only', '仅系统声音'),
-  microphoneOnly('microphone_only', '仅麦克风'),
-  systemAndMicrophone('system_and_microphone', '系统 + 麦克风');
+  systemOnly('system_only', '仅系统声音', 'System Only'),
+  microphoneOnly('microphone_only', '仅麦克风', 'Mic Only'),
+  systemAndMicrophone('system_and_microphone', '系统 + 麦克风', 'System + Mic');
 
-  const AudioCaptureMode(this.wire, this.labelZh);
+  const AudioCaptureMode(this.wire, this.labelZh, this.labelEn);
   final String wire;
   final String labelZh;
+  final String labelEn;
+
+  String label(bool isEn) => isEn ? labelEn : labelZh;
 
   static AudioCaptureMode fromWire(String v) {
     return AudioCaptureMode.values.firstWhere(
@@ -44,26 +49,36 @@ enum RevisionKind {
 }
 
 enum ExportSubtitleFormat {
-  srt('srt', 'SRT 字幕 (.srt)', 'srt'),
-  vtt('vtt', 'WebVTT (.vtt)', 'vtt'),
-  markdown('markdown', 'Markdown 纪要 (.md)', 'md'),
-  txt('txt', '纯文本 (.txt)', 'txt');
+  srt('srt', 'SRT 字幕 (.srt)', 'SRT Subtitles (.srt)', 'srt'),
+  vtt('vtt', 'WebVTT (.vtt)', 'WebVTT (.vtt)', 'vtt'),
+  markdown('markdown', 'Markdown 纪要 (.md)', 'Markdown Notes (.md)', 'md'),
+  txt('txt', '纯文本 (.txt)', 'Plain Text (.txt)', 'txt');
 
-  const ExportSubtitleFormat(this.wire, this.label, this.ext);
+  const ExportSubtitleFormat(this.wire, this.labelZh, this.labelEn, this.ext);
   final String wire;
-  final String label;
+  final String labelZh;
+  final String labelEn;
   final String ext;
+
+  String get label => labelZh;
+  String localizedLabel(bool isEn) => isEn ? labelEn : labelZh;
 }
 
 enum ExportSubtitleTrack {
-  bilingualTranslatedFirst('bilingual_translated_first', '双语（译文在上）'),
-  bilingualSourceFirst('bilingual_source_first', '双语（原文在上）'),
-  translatedOnly('translated_only', '仅译文'),
-  sourceOnly('source_only', '仅原文');
+  bilingualTranslatedFirst(
+      'bilingual_translated_first', '双语（译文在上）', 'Bilingual (Trans. top)'),
+  bilingualSourceFirst(
+      'bilingual_source_first', '双语（原文在上）', 'Bilingual (Orig. top)'),
+  translatedOnly('translated_only', '仅译文', 'Translation Only'),
+  sourceOnly('source_only', '仅原文', 'Original Only');
 
-  const ExportSubtitleTrack(this.wire, this.label);
+  const ExportSubtitleTrack(this.wire, this.labelZh, this.labelEn);
   final String wire;
-  final String label;
+  final String labelZh;
+  final String labelEn;
+
+  String get label => labelZh;
+  String localizedLabel(bool isEn) => isEn ? labelEn : labelZh;
 }
 
 class AudioDeviceInfo {
@@ -94,6 +109,24 @@ class HotwordPresetInfo {
   final String id;
   final String nameZh;
   final String terms;
+
+  static const Map<String, String> _enNames = {
+    'livestream_memes': 'Livestream Memes & Slang',
+    'gaming': 'Gaming & Esports',
+    'vtuber_acg': 'ACG & VTuber Streams',
+    'geo_resources': 'Geography & Natural Resources',
+    'world_places': 'World Countries & Places',
+    'internet': 'Streaming & Web Platforms',
+    'it': 'IT & Software Engineering',
+    'ai': 'AI & Large Language Models',
+    'finance': 'Finance & Investing',
+    'pro': 'Business & Professional',
+  };
+
+  String displayName(bool isEn) {
+    if (!isEn) return nameZh;
+    return _enNames[id] ?? nameZh;
+  }
 
   factory HotwordPresetInfo.fromJson(Map<String, dynamic> j) =>
       HotwordPresetInfo(
@@ -150,10 +183,30 @@ class ProviderProfile {
     return isLocalEndpoint || apiKey.trim().isNotEmpty;
   }
 
-  String get badgeLabel {
-    if (isLocalEngine) return '本地离线';
-    if (isLocalEndpoint) return '本机服务';
-    return '云端 API';
+  String get badgeLabel => badgeLabelFor(false);
+
+  String badgeLabelFor(bool isEn) {
+    if (isLocalEngine) return isEn ? 'Local' : '本地离线';
+    if (isLocalEndpoint) return isEn ? 'Self-Hosted' : '本机服务';
+    return isEn ? 'Cloud API' : '云端 API';
+  }
+
+  String localizedName(bool isEn) {
+    if (!isEn) return name;
+    switch (id) {
+      case 'local':
+        return 'Local Offline';
+      case 'siliconflow':
+        return 'SiliconFlow';
+      case 'groq':
+        return 'Groq Fast';
+      case 'deepseek':
+        return 'DeepSeek';
+      case 'ollama':
+        return 'Local Ollama';
+      default:
+        return name;
+    }
   }
 
   Map<String, dynamic> toRustCloudJson() {

@@ -6,7 +6,9 @@
 
 **跨平台实时语音识别、低延迟同声翻译与沉浸式双语悬浮字幕助手**
 
-支持 **macOS / Windows / Linux / Android** · 离线本地模型与云端 API 自由切换
+支持 **macOS / Windows / Linux / Android** · **中文 / English 双语界面一键切换** · 离线本地模型与云端 API 自由切换
+
+简体中文 | [English](README_EN.md)
 
 [![Release](https://img.shields.io/github/v/release/xiecheesejohn/BabelFloat?color=22c55e&label=下载最新版本)](https://github.com/xiecheesejohn/BabelFloat/releases/latest)
 [![Platform](https://img.shields.io/badge/platform-macOS%20%7C%20Windows%20%7C%20Linux%20%7C%20Android-38bdf8)](https://github.com/xiecheesejohn/BabelFloat/releases/latest)
@@ -29,7 +31,8 @@
   - **本地离线**：Silero VAD v5 + SenseVoice-Small / Whisper + 腾讯 HY-MT1.5 GGUF（Apple Silicon 支持 Metal 加速）。
   - **云端 & 自定义接入**：内置硅基流动、Groq、DeepSeek、本机 Ollama，并支持任意 OpenAI 兼容接口；3 并发流式翻译与超时自动回退。
 - **10 大专业词库与直播热梗翻译**：覆盖直播弹幕黑话（如 `Chat → 水友们`）、电竞游戏、二次元/VTuber、地理资源、世界各国地名、IT/AI、金融与专业术语，支持自定义热词。
-- **历史记录、润色与多格式导出**：自动保存会话与 16 kHz 同步 WAV 录音，支持检索、全文语境润色，一键导出 `.srt` / `.vtt` / `.md` / `.txt` 与 `.wav`。
+- **中/英文界面即时切换**：全平台支持简体中文与 English 界面一键热切换（侧边栏 / 顶栏 / 设置页 / 菜单栏），无需重启。
+- **历史记录、一键复制与多格式导出**：自动保存会话与 16 kHz 同步 WAV 录音，支持文本划选与一键直接复制译文、双语全文及 `SRT / VTT / MD / TXT` 字幕内容，支持检索、全文语境润色并导出字幕与 `.wav`。
 
 ## 界面截图
 

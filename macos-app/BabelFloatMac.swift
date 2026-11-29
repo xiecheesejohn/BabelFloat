@@ -524,6 +524,15 @@ struct MicDevice: Identifiable, Hashable {
     let isDefault: Bool
 }
 
+enum AppUILanguage: String, CaseIterable, Identifiable {
+    case zh = "zh"
+    case en = "en"
+
+    var id: String { rawValue }
+    var shortLabel: String { self == .zh ? "中文" : "EN" }
+    var displayName: String { self == .zh ? "简体中文" : "English" }
+}
+
 struct LiveSubtitle: Identifiable, Equatable {
     let id: Int
     let source: String // "system" | "microphone"
@@ -538,7 +547,14 @@ struct LiveSubtitle: Identifiable, Equatable {
     var revisionCount: Int = 0
     var revisionKind: String = "none" // "none" | "auto_lookback" | "manual"
 
-    var sourceBadge: String { source == "microphone" ? "我" : "系统" }
+    var sourceBadge: String { sourceBadge(isEn: false) }
+    func sourceBadge(isEn: Bool) -> String {
+        if isEn {
+            return source == "microphone" ? "Me" : "Sys"
+        }
+        return source == "microphone" ? "我" : "系统"
+    }
+
     var formattedTime: String {
         let secs = startMs / 1000
         return String(format: "%02d:%02d", secs / 60, secs % 60)
@@ -561,15 +577,35 @@ struct LiveSubtitle: Identifiable, Equatable {
     var isManualRevised: Bool { revisionKind == "manual" }
     var isAutoRevised: Bool { revisionKind == "auto_lookback" }
 
-    var revisionShortBadge: String {
+    func revisionShortBadge(isEn: Bool) -> String {
+        if isEn {
+            if isManualRevised {
+                return revisionCount > 1 ? "Edited ×\(revisionCount)" : "Edited"
+            }
+            return revisionCount > 1 ? "Refined ×\(revisionCount)" : "Refined"
+        }
         if isManualRevised {
             return revisionCount > 1 ? "已修改 ×\(revisionCount)" : "已修改"
         }
         return revisionCount > 1 ? "回溯修正 ×\(revisionCount)" : "回溯修正"
     }
 
-    var revisionBadgeText: String {
+    func revisionBadgeText(isEn: Bool) -> String {
         let scope: String
+        if isEn {
+            if hasSourceRevision && hasTranslationRevision {
+                scope = "Src+Trans"
+            } else if hasSourceRevision {
+                scope = "Source"
+            } else if hasTranslationRevision {
+                scope = "Trans"
+            } else {
+                scope = ""
+            }
+            let suffix = scope.isEmpty ? "" : " · \(scope)"
+            let times = revisionCount > 1 ? " ×\(revisionCount)" : ""
+            return isManualRevised ? "Edited\(suffix)\(times)" : "Refined\(suffix)\(times)"
+        }
         if hasSourceRevision && hasTranslationRevision {
             scope = "原文+译文"
         } else if hasSourceRevision {
@@ -599,7 +635,14 @@ struct HistorySession: Identifiable, Hashable {
         return String(format: "%02d:%02d", secs / 60, secs % 60)
     }
 
-    var captureModeLabel: String {
+    func captureModeLabel(isEn: Bool) -> String {
+        if isEn {
+            switch captureMode {
+            case "system_only": return "System Only"
+            case "microphone_only": return "Mic Only"
+            default: return "System + Mic"
+            }
+        }
         switch captureMode {
         case "system_only": return "仅系统声音"
         case "microphone_only": return "仅麦克风"
@@ -614,14 +657,28 @@ enum CaptureModeOption: String, CaseIterable, Identifiable {
     case micOnly = "microphone_only"
 
     var id: String { rawValue }
-    var label: String {
+    func label(isEn: Bool) -> String {
+        if isEn {
+            switch self {
+            case .systemAndMic: return "Sys+Mic"
+            case .systemOnly: return "System"
+            case .micOnly: return "Mic"
+            }
+        }
         switch self {
         case .systemAndMic: return "系统 + 麦"
         case .systemOnly: return "仅系统"
         case .micOnly: return "仅麦克风"
         }
     }
-    var fullLabel: String {
+    func fullLabel(isEn: Bool) -> String {
+        if isEn {
+            switch self {
+            case .systemAndMic: return "System + Microphone"
+            case .systemOnly: return "System Audio Only"
+            case .micOnly: return "Microphone Only"
+            }
+        }
         switch self {
         case .systemAndMic: return "系统声音 + 麦克风同时采集"
         case .systemOnly: return "仅采集系统声音"
@@ -631,11 +688,18 @@ enum CaptureModeOption: String, CaseIterable, Identifiable {
 }
 
 enum SidebarTab: String, CaseIterable, Identifiable {
-    case live = "实时字幕"
-    case history = "历史记录"
-    case settings = "模型与配置"
+    case live = "live"
+    case history = "history"
+    case settings = "settings"
 
     var id: String { rawValue }
+    func title(isEn: Bool) -> String {
+        switch self {
+        case .live: return isEn ? "Live Subtitles" : "实时字幕"
+        case .history: return isEn ? "History" : "历史记录"
+        case .settings: return isEn ? "Models & Settings" : "模型与配置"
+        }
+    }
     var icon: String {
         switch self {
         case .live: return "captions.bubble.fill"
@@ -652,12 +716,12 @@ enum ExportFormatOption: String, CaseIterable, Identifiable {
     case txt = "txt"
 
     var id: String { rawValue }
-    var label: String {
+    func label(isEn: Bool) -> String {
         switch self {
         case .srt: return "SRT (.srt)"
         case .vtt: return "WebVTT (.vtt)"
         case .markdown: return "Markdown (.md)"
-        case .txt: return "纯文本 (.txt)"
+        case .txt: return isEn ? "Plain Text (.txt)" : "纯文本 (.txt)"
         }
     }
     var fileExt: String {
@@ -672,7 +736,15 @@ enum ExportTrackOption: String, CaseIterable, Identifiable {
     case sourceOnly = "source_only"
 
     var id: String { rawValue }
-    var label: String {
+    func label(isEn: Bool) -> String {
+        if isEn {
+            switch self {
+            case .bilingualTranslatedFirst: return "Bilingual (Trans. top)"
+            case .bilingualSourceFirst: return "Bilingual (Orig. top)"
+            case .translatedOnly: return "Translation Only"
+            case .sourceOnly: return "Original Only"
+            }
+        }
         switch self {
         case .bilingualTranslatedFirst: return "双语（译文在上）"
         case .bilingualSourceFirst: return "双语（原文在上）"
@@ -685,12 +757,23 @@ enum ExportTrackOption: String, CaseIterable, Identifiable {
 struct HardwareProfile {
     let chipName: String
     let gpuName: String
+    let hasMetal: Bool
     let ramGB: Int
     let cpuCores: Int
-    let tierTitle: String
-    let recommendedAsr: String // "whisper" | "sensevoice"
+    let tierTitleZh: String
+    let tierTitleEn: String
+    let recommendedAsr: String // "whisper_turbo" | "whisper_small" | "sensevoice"
     let recommendedMtFile: String
-    let recommendationReason: String
+    let recommendationReasonZh: String
+    let recommendationReasonEn: String
+
+    func gpuLabel(isEn: Bool) -> String {
+        if hasMetal { return gpuName }
+        return isEn ? "CPU Mode" : "CPU 模式"
+    }
+
+    func tierTitle(isEn: Bool) -> String { isEn ? tierTitleEn : tierTitleZh }
+    func recommendationReason(isEn: Bool) -> String { isEn ? recommendationReasonEn : recommendationReasonZh }
 
     static func detect() -> HardwareProfile {
         var size = 0
@@ -700,43 +783,53 @@ struct HardwareProfile {
         let chip = String(cString: brand).trimmingCharacters(in: .whitespacesAndNewlines)
         let chipLabel = chip.isEmpty ? "Apple Silicon" : chip
 
-        let gpu = MTLCreateSystemDefaultDevice()?.name ?? "CPU 模式"
+        let metalDev = MTLCreateSystemDefaultDevice()
+        let gpu = metalDev?.name ?? "CPU"
         let ramGB = max(1, Int(round(Double(ProcessInfo.processInfo.physicalMemory) / (1024 * 1024 * 1024))))
         let cores = ProcessInfo.processInfo.activeProcessorCount
-        let hasMetal = MTLCreateSystemDefaultDevice() != nil
+        let hasMetal = metalDev != nil
 
         if ramGB >= 24 && hasMetal {
             return HardwareProfile(
                 chipName: chipLabel,
                 gpuName: gpu,
+                hasMetal: hasMetal,
                 ramGB: ramGB,
                 cpuCores: cores,
-                tierTitle: "旗舰高配档（24GB+ Metal）",
+                tierTitleZh: "旗舰高配档（24GB+ Metal）",
+                tierTitleEn: "Flagship Tier (24GB+ Metal)",
                 recommendedAsr: "whisper_turbo",
                 recommendedMtFile: "HY-MT1.5-1.8B-Q4_K_M.gguf",
-                recommendationReason: "内存与 Metal 算力充裕，推荐 Whisper Large-v3-Turbo（中文自动融合 SenseVoice ITN 数字增强）+ 腾讯 HY-MT1.5"
+                recommendationReasonZh: "内存与 Metal 算力充裕，推荐 Whisper Large-v3-Turbo（中文自动融合 SenseVoice ITN 数字增强）+ 腾讯 HY-MT1.5",
+                recommendationReasonEn: "Ample memory & Metal GPU: Whisper Large-v3-Turbo (with SenseVoice ITN) + Tencent HY-MT1.5 recommended."
             )
         } else if ramGB >= 12 && hasMetal {
             return HardwareProfile(
                 chipName: chipLabel,
                 gpuName: gpu,
+                hasMetal: hasMetal,
                 ramGB: ramGB,
                 cpuCores: cores,
-                tierTitle: "均衡实时档（16GB Metal）",
+                tierTitleZh: "均衡实时档（16GB Metal）",
+                tierTitleEn: "Balanced Realtime Tier (16GB Metal)",
                 recommendedAsr: "whisper_small",
                 recommendedMtFile: "HY-MT1.5-1.8B-Q4_K_M.gguf",
-                recommendationReason: "最适合 M1/16GB 实时追剧与直播：英文 Whisper Small Metal + 中文 SenseVoice ITN 数字增强，兼顾极速实时与精准数字识别"
+                recommendationReasonZh: "最适合 M1/16GB 实时追剧与直播：英文 Whisper Small Metal + 中文 SenseVoice ITN 数字增强，兼顾极速实时与精准数字识别",
+                recommendationReasonEn: "Best for 16GB real-time streams & videos: Whisper Small Metal + SenseVoice ITN balances speed and accuracy."
             )
         } else {
             return HardwareProfile(
                 chipName: chipLabel,
                 gpuName: gpu,
+                hasMetal: hasMetal,
                 ramGB: ramGB,
                 cpuCores: cores,
-                tierTitle: "极速轻量档（8GB / 低功耗）",
+                tierTitleZh: "极速轻量档（8GB / 低功耗）",
+                tierTitleEn: "Lightweight Tier (8GB / Low Power)",
                 recommendedAsr: "sensevoice",
                 recommendedMtFile: "HY-MT1.5-1.8B-Q4_K_M.gguf",
-                recommendationReason: "内存偏紧，推荐 SenseVoice-Small (228 MB) 极速识别 + 腾讯 HY-MT1.5-1.8B，兼顾低占用与流畅度"
+                recommendationReasonZh: "内存偏紧，推荐 SenseVoice-Small (228 MB) 极速识别 + 腾讯 HY-MT1.5-1.8B，兼顾低占用与流畅度",
+                recommendationReasonEn: "Compact memory footprint: SenseVoice-Small (228 MB) + Tencent HY-MT1.5-1.8B recommended."
             )
         }
     }
@@ -744,30 +837,41 @@ struct HardwareProfile {
 
 struct MtModelOption: Identifiable {
     let id: String // filename in models/translator/
-    let title: String
-    let desc: String
+    let titleZh: String
+    let titleEn: String
+    let descZh: String
+    let descEn: String
     let sizeHint: String
     let downloadUrl: String
+
+    func title(isEn: Bool) -> String { isEn ? titleEn : titleZh }
+    func desc(isEn: Bool) -> String { isEn ? descEn : descZh }
 
     static let catalog: [MtModelOption] = [
         .init(
             id: "HY-MT1.5-1.8B-Q4_K_M.gguf",
-            title: "腾讯 HY-MT1.5-1.8B (Q4_K_M)",
-            desc: "均衡首选 · 专为翻译微调，中英日韩流畅且极快",
+            titleZh: "腾讯 HY-MT1.5-1.8B (Q4_K_M)",
+            titleEn: "Tencent HY-MT1.5-1.8B (Q4_K_M)",
+            descZh: "均衡首选 · 专为翻译微调，中英日韩流畅且极快",
+            descEn: "Balanced pick · Translation-tuned, fast & natural across ZH/EN/JA/KO",
             sizeHint: "1.1 GB",
             downloadUrl: "https://hf-mirror.com/tencent/HY-MT1.5-1.8B-GGUF/resolve/main/HY-MT1.5-1.8B-Q4_K_M.gguf"
         ),
         .init(
             id: "HY-MT1.5-1.8B-Q8_0.gguf",
-            title: "腾讯 HY-MT1.5-1.8B (Q8_0 无损量化)",
-            desc: "更高精度量化版本，适合 16GB+ 追求细节还原",
+            titleZh: "腾讯 HY-MT1.5-1.8B (Q8_0 无损量化)",
+            titleEn: "Tencent HY-MT1.5-1.8B (Q8_0)",
+            descZh: "更高精度量化版本，适合 16GB+ 追求细节还原",
+            descEn: "Higher-precision quantization for 16GB+ devices seeking finer nuance",
             sizeHint: "1.9 GB",
             downloadUrl: "https://hf-mirror.com/tencent/HY-MT1.5-1.8B-GGUF/resolve/main/HY-MT1.5-1.8B-Q8_0.gguf"
         ),
         .init(
             id: "HY-MT1.5-7B-Q4_K_M.gguf",
-            title: "腾讯 HY-MT1.5-7B (Q4_K_M 旗舰版)",
-            desc: "旗舰级译文文采，推荐 24GB+ 内存 Apple Silicon",
+            titleZh: "腾讯 HY-MT1.5-7B (Q4_K_M 旗舰版)",
+            titleEn: "Tencent HY-MT1.5-7B (Q4_K_M Flagship)",
+            descZh: "旗舰级译文文采，推荐 24GB+ 内存 Apple Silicon",
+            descEn: "Flagship translation fluency · Recommended for 24GB+ Apple Silicon",
             sizeHint: "4.5 GB",
             downloadUrl: "https://hf-mirror.com/tencent/HY-MT1.5-7B-GGUF/resolve/main/HY-MT1.5-7B-Q4_K_M.gguf"
         ),
@@ -820,21 +924,21 @@ struct CustomProviderConfig: Identifiable, Codable, Equatable {
         return hasValidBaseUrl && authOk && mtOk
     }
 
-    var missingReason: String? {
+    func missingReason(isEn: Bool) -> String? {
         if !hasValidBaseUrl {
-            return "请填写完整的 Base URL（如 https://api.xxx.com/v1）"
+            return isEn ? "Enter a valid Base URL (e.g. https://api.xxx.com/v1)" : "请填写完整的 Base URL（如 https://api.xxx.com/v1）"
         }
         if apiKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !isLocalHostEndpoint {
-            return "请先填写 API Key（本地 localhost 可留空）"
+            return isEn ? "Enter API Key (optional for localhost)" : "请先填写 API Key（本地 localhost 可留空）"
         }
         if !useAsr && !useMt {
-            return "请至少开启识别(ASR)或翻译(MT)其中一项"
+            return isEn ? "Enable at least ASR or MT" : "请至少开启识别(ASR)或翻译(MT)其中一项"
         }
         if useMt && mtModel.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            return "请填写翻译模型 ID"
+            return isEn ? "Enter Translation (MT) Model ID" : "请填写翻译模型 ID"
         }
         if useAsr && asrModel.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            return "请填写语音识别模型 ID"
+            return isEn ? "Enter Speech Recognition (ASR) Model ID" : "请填写语音识别模型 ID"
         }
         return nil
     }
@@ -842,21 +946,31 @@ struct CustomProviderConfig: Identifiable, Codable, Equatable {
 
 struct CustomProviderTemplate: Identifiable {
     let id: String
-    let title: String
-    let subtitle: String
-    let name: String
+    let titleZh: String
+    let titleEn: String
+    let subtitleZh: String
+    let subtitleEn: String
+    let nameZh: String
+    let nameEn: String
     let baseUrl: String
     let useAsr: Bool
     let asrModel: String
     let useMt: Bool
     let mtModel: String
 
+    func title(isEn: Bool) -> String { isEn ? titleEn : titleZh }
+    func subtitle(isEn: Bool) -> String { isEn ? subtitleEn : subtitleZh }
+    func defaultName(isEn: Bool) -> String { isEn ? nameEn : nameZh }
+
     static let all: [CustomProviderTemplate] = [
         .init(
             id: "deepseek",
-            title: "DeepSeek",
-            subtitle: "deepseek-chat 翻译 + 本地识别",
-            name: "DeepSeek 官方",
+            titleZh: "DeepSeek",
+            titleEn: "DeepSeek",
+            subtitleZh: "deepseek-chat 翻译 + 本地识别",
+            subtitleEn: "deepseek-chat MT + Local ASR",
+            nameZh: "DeepSeek 官方",
+            nameEn: "DeepSeek API",
             baseUrl: "https://api.deepseek.com/v1",
             useAsr: false,
             asrModel: "",
@@ -865,9 +979,12 @@ struct CustomProviderTemplate: Identifiable {
         ),
         .init(
             id: "openai",
-            title: "OpenAI / 中转",
-            subtitle: "whisper-1 + gpt-4o-mini",
-            name: "OpenAI 兼容接口",
+            titleZh: "OpenAI / 中转",
+            titleEn: "OpenAI / Proxy",
+            subtitleZh: "whisper-1 + gpt-4o-mini",
+            subtitleEn: "whisper-1 + gpt-4o-mini",
+            nameZh: "OpenAI 兼容接口",
+            nameEn: "OpenAI Compatible",
             baseUrl: "https://api.openai.com/v1",
             useAsr: true,
             asrModel: "whisper-1",
@@ -876,9 +993,12 @@ struct CustomProviderTemplate: Identifiable {
         ),
         .init(
             id: "ollama",
-            title: "本地 Ollama",
-            subtitle: "无需 Key · 本机大模型翻译",
-            name: "本地 Ollama",
+            titleZh: "本地 Ollama",
+            titleEn: "Local Ollama",
+            subtitleZh: "无需 Key · 本机大模型翻译",
+            subtitleEn: "No API Key · Local LLM translation",
+            nameZh: "本地 Ollama",
+            nameEn: "Local Ollama",
             baseUrl: "http://localhost:11434/v1",
             useAsr: false,
             asrModel: "",
@@ -887,9 +1007,12 @@ struct CustomProviderTemplate: Identifiable {
         ),
         .init(
             id: "dashscope",
-            title: "阿里云百炼",
-            subtitle: "qwen-turbo 极速翻译",
-            name: "阿里云百炼",
+            titleZh: "阿里云百炼",
+            titleEn: "Alibaba DashScope",
+            subtitleZh: "qwen-turbo 极速翻译",
+            subtitleEn: "qwen-turbo fast translation",
+            nameZh: "阿里云百炼",
+            nameEn: "Alibaba DashScope",
             baseUrl: "https://dashscope.aliyuncs.com/compatible-mode/v1",
             useAsr: false,
             asrModel: "",
@@ -898,9 +1021,12 @@ struct CustomProviderTemplate: Identifiable {
         ),
         .init(
             id: "openrouter",
-            title: "OpenRouter",
-            subtitle: "聚合多模型统一接入",
-            name: "OpenRouter",
+            titleZh: "OpenRouter",
+            titleEn: "OpenRouter",
+            subtitleZh: "聚合多模型统一接入",
+            subtitleEn: "Unified gateway for 100+ LLMs",
+            nameZh: "OpenRouter",
+            nameEn: "OpenRouter",
             baseUrl: "https://openrouter.ai/api/v1",
             useAsr: false,
             asrModel: "",
@@ -909,9 +1035,12 @@ struct CustomProviderTemplate: Identifiable {
         ),
         .init(
             id: "blank",
-            title: "空白自定义",
-            subtitle: "自由填写任意兼容接口",
-            name: "我的自定义模型",
+            titleZh: "空白自定义",
+            titleEn: "Custom Blank",
+            subtitleZh: "自由填写任意兼容接口",
+            subtitleEn: "Any OpenAI-compatible endpoint",
+            nameZh: "我的自定义模型",
+            nameEn: "My Custom Provider",
             baseUrl: "https://",
             useAsr: false,
             asrModel: "",
@@ -939,25 +1068,25 @@ enum InferenceMode: String, CaseIterable, Identifiable {
     case groq = "groq"
 
     var id: String { rawValue }
-    var shortLabel: String {
+    func shortLabel(isEn: Bool) -> String {
         switch self {
-        case .local: return "纯本地"
-        case .siliconflow: return "硅基流动"
+        case .local: return isEn ? "Local" : "纯本地"
+        case .siliconflow: return isEn ? "SiliconFlow" : "硅基流动"
         case .groq: return "Groq"
         }
     }
-    var fullLabel: String {
+    func fullLabel(isEn: Bool) -> String {
         switch self {
-        case .local: return "线下本地模型"
-        case .siliconflow: return "线上 API · 硅基流动"
-        case .groq: return "线上 API · Groq"
+        case .local: return isEn ? "Offline Local Models" : "线下本地模型"
+        case .siliconflow: return isEn ? "Cloud API · SiliconFlow" : "线上 API · 硅基流动"
+        case .groq: return isEn ? "Cloud API · Groq" : "线上 API · Groq"
         }
     }
-    var subtitle: String {
+    func subtitle(isEn: Bool) -> String {
         switch self {
-        case .local: return "完全离线 · Apple Metal"
-        case .siliconflow: return "国内直连 · 免费极速"
-        case .groq: return "LPU 极速 · Whisper v3"
+        case .local: return isEn ? "100% Offline · Apple Metal" : "完全离线 · Apple Metal"
+        case .siliconflow: return isEn ? "Fast CN Direct · Free Tier" : "国内直连 · 免费极速"
+        case .groq: return isEn ? "LPU Speed · Whisper v3" : "LPU 极速 · Whisper v3"
         }
     }
     var icon: String {
@@ -971,155 +1100,232 @@ enum InferenceMode: String, CaseIterable, Identifiable {
 
 struct SiliconFlowModelPreset: Identifiable {
     let id: String
-    let title: String
-    let badge: String
-    let desc: String
+    let titleZh: String
+    let titleEn: String
+    let badgeZh: String
+    let badgeEn: String
+    let descZh: String
+    let descEn: String
+
+    func title(isEn: Bool) -> String { isEn ? titleEn : titleZh }
+    func badge(isEn: Bool) -> String { isEn ? badgeEn : badgeZh }
+    func desc(isEn: Bool) -> String { isEn ? descEn : descZh }
 
     static let asrPresets: [SiliconFlowModelPreset] = [
         .init(
             id: "FunAudioLLM/SenseVoiceSmall",
-            title: "SenseVoice-Small (云端)",
-            badge: "免费推荐",
-            desc: "极速多语种（中英日韩粤），低延迟高准确度"
+            titleZh: "SenseVoice-Small (云端)",
+            titleEn: "SenseVoice-Small (Cloud)",
+            badgeZh: "免费推荐",
+            badgeEn: "Free Pick",
+            descZh: "极速多语种（中英日韩粤），低延迟高准确度",
+            descEn: "Ultra-fast multilingual (ZH/EN/JA/KO/YUE), low latency"
         ),
         .init(
             id: "TeleAI/TeleSpeechASR",
-            title: "TeleSpeechASR (星辰语音)",
-            badge: "中文增强",
-            desc: "中文普通话与方言/混说表现优秀"
+            titleZh: "TeleSpeechASR (星辰语音)",
+            titleEn: "TeleSpeechASR",
+            badgeZh: "中文增强",
+            badgeEn: "ZH Boost",
+            descZh: "中文普通话与方言/混说表现优秀",
+            descEn: "Strong on Mandarin, dialects, and code-switching"
         ),
     ]
 
     static let mtPresets: [SiliconFlowModelPreset] = [
         .init(
             id: "Qwen/Qwen2.5-7B-Instruct",
-            title: "通义千问 Qwen2.5-7B",
-            badge: "极速首选 ~0.4s",
-            desc: "实测首字 ~350ms、零提示词泄漏 · 强上下文消歧与双向语义回溯"
+            titleZh: "通义千问 Qwen2.5-7B",
+            titleEn: "Qwen2.5-7B Instruct",
+            badgeZh: "极速首选 ~0.4s",
+            badgeEn: "Fastest ~0.4s",
+            descZh: "实测首字 ~350ms、零提示词泄漏 · 强上下文消歧与双向语义回溯",
+            descEn: "~350ms TTFT, zero prompt leak · Strong context & lookback"
         ),
         .init(
             id: "THUDM/GLM-4-9B-0414",
-            title: "智谱 GLM-4-9B",
-            badge: "极速备选 ~0.7s",
-            desc: "9B 参数，响应稳定、中英文语感自然流畅"
+            titleZh: "智谱 GLM-4-9B",
+            titleEn: "GLM-4-9B",
+            badgeZh: "极速备选 ~0.7s",
+            badgeEn: "Fast Alt ~0.7s",
+            descZh: "9B 参数，响应稳定、中英文语感自然流畅",
+            descEn: "9B model with stable latency and natural bilingual phrasing"
         ),
         .init(
             id: "tencent/Hunyuan-MT-7B",
-            title: "腾讯混元 Hunyuan-MT-7B",
-            badge: "单句直译 ~0.9s",
-            desc: "33 语种专用翻译模型（已优化为单句模式，避免串句）"
+            titleZh: "腾讯混元 Hunyuan-MT-7B",
+            titleEn: "Tencent Hunyuan-MT-7B",
+            badgeZh: "单句直译 ~0.9s",
+            badgeEn: "Direct MT ~0.9s",
+            descZh: "33 语种专用翻译模型（已优化为单句模式，避免串句）",
+            descEn: "33-language dedicated translation model (single-clause tuned)"
         ),
         .init(
             id: "Qwen/Qwen3-8B",
-            title: "通义千问 Qwen3-8B",
-            badge: "免费",
-            desc: "新一代 8B 指令模型，口语与科技翻译细腻（响应略慢于 Qwen2.5）"
+            titleZh: "通义千问 Qwen3-8B",
+            titleEn: "Qwen3-8B",
+            badgeZh: "免费",
+            badgeEn: "Free",
+            descZh: "新一代 8B 指令模型，口语与科技翻译细腻（响应略慢于 Qwen2.5）",
+            descEn: "Next-gen 8B instruct model with nuanced colloquial & tech MT"
         ),
     ]
 
     static let groqAsrPresets: [SiliconFlowModelPreset] = [
         .init(
             id: "whisper-large-v3-turbo",
-            title: "Whisper Large-v3-Turbo",
-            badge: "极速推荐",
-            desc: "216x 实时 LPU 加速 · 原生支持热词与跨句上下文"
+            titleZh: "Whisper Large-v3-Turbo",
+            titleEn: "Whisper Large-v3-Turbo",
+            badgeZh: "极速推荐",
+            badgeEn: "Fast Pick",
+            descZh: "216x 实时 LPU 加速 · 原生支持热词与跨句上下文",
+            descEn: "216x realtime LPU · Native hotwords & cross-sentence prompt"
         ),
         .init(
             id: "whisper-large-v3",
-            title: "Whisper Large-v3 (满血)",
-            badge: "最高精度",
-            desc: "99 语种最高识别精度，适合专业演讲与复杂口音"
+            titleZh: "Whisper Large-v3 (满血)",
+            titleEn: "Whisper Large-v3 (Full)",
+            badgeZh: "最高精度",
+            badgeEn: "Max Accuracy",
+            descZh: "99 语种最高识别精度，适合专业演讲与复杂口音",
+            descEn: "Top accuracy across 99 languages for talks & tough accents"
         ),
     ]
 
     static let groqMtPresets: [SiliconFlowModelPreset] = [
         .init(
             id: "qwen/qwen3-32b",
-            title: "Qwen3-32B (LPU 极速)",
-            badge: "中英首选",
-            desc: "32B 强中英理解与语义消歧 · 已自动关闭思考标签"
+            titleZh: "Qwen3-32B (LPU 极速)",
+            titleEn: "Qwen3-32B (LPU Fast)",
+            badgeZh: "中英首选",
+            badgeEn: "ZH/EN Pick",
+            descZh: "32B 强中英理解与语义消歧 · 已自动关闭思考标签",
+            descEn: "32B strong disambiguation · Thinking tags auto-disabled"
         ),
         .init(
             id: "llama-3.3-70b-versatile",
-            title: "Llama 3.3 70B Versatile",
-            badge: "70B 旗舰",
-            desc: "70B 参数旗舰级上下文语义回溯纠错与地道表达"
+            titleZh: "Llama 3.3 70B Versatile",
+            titleEn: "Llama 3.3 70B Versatile",
+            badgeZh: "70B 旗舰",
+            badgeEn: "70B Flagship",
+            descZh: "70B 参数旗舰级上下文语义回溯纠错与地道表达",
+            descEn: "70B flagship context lookback refinement & idiomatic output"
         ),
         .init(
             id: "llama-3.1-8b-instant",
-            title: "Llama 3.1 8B Instant",
-            badge: "超高额度",
-            desc: "千字/秒超低延迟，免费额度极其充裕"
+            titleZh: "Llama 3.1 8B Instant",
+            titleEn: "Llama 3.1 8B Instant",
+            badgeZh: "超高额度",
+            badgeEn: "High Quota",
+            descZh: "千字/秒超低延迟，免费额度极其充裕",
+            descEn: "1000+ tok/s ultra-low latency with generous free quota"
         ),
     ]
 }
 
 struct HotwordPresetItem: Identifiable {
     let id: String
-    let title: String
-    let badge: String?
-    let sample: String
+    let titleZh: String
+    let titleEn: String
+    let badgeZh: String?
+    let badgeEn: String?
+    let sampleZh: String
+    let sampleEn: String
+
+    func title(isEn: Bool) -> String { isEn ? titleEn : titleZh }
+    func badge(isEn: Bool) -> String? { isEn ? badgeEn : badgeZh }
+    func sample(isEn: Bool) -> String { isEn ? sampleEn : sampleZh }
 
     static let all: [HotwordPresetItem] = [
         .init(
             id: "livestream_memes",
-            title: "直播热梗与弹幕黑话",
-            badge: "识别+梗翻",
-            sample: "Chat(水友), Cooked(寄了), Skill issue(纯属菜), Clutch, Copium, Cheese(逃课), 破防, 红温, 下饭, 切片"
+            titleZh: "直播热梗与弹幕黑话",
+            titleEn: "Livestream Memes & Chat Slang",
+            badgeZh: "识别+梗翻",
+            badgeEn: "ASR + Slang",
+            sampleZh: "Chat(水友), Cooked(寄了), Skill issue(纯属菜), Clutch, Copium, Cheese(逃课), 破防, 红温, 下饭, 切片",
+            sampleEn: "Chat, Cooked, Skill issue, Clutch, Copium, Cheese, Pog, KEKW, 破防, 红温, 下饭, 切片"
         ),
         .init(
             id: "gaming",
-            title: "游戏与电竞",
-            badge: "识别+术语",
-            sample: "Boss, DPS, Nerf, Buff, Parry(弹反), Iframe(无敌帧), Underleveled, Aggro, GG, AFK, Gank, Valorant, LOL"
+            titleZh: "游戏与电竞",
+            titleEn: "Gaming & Esports",
+            badgeZh: "识别+术语",
+            badgeEn: "ASR + Terms",
+            sampleZh: "Boss, DPS, Nerf, Buff, Parry(弹反), Iframe(无敌帧), Underleveled, Aggro, GG, AFK, Gank, Valorant, LOL",
+            sampleEn: "Boss, DPS, Nerf, Buff, Parry, Iframe, Underleveled, Aggro, GG, AFK, Gank, Valorant, LOL"
         ),
         .init(
             id: "vtuber_acg",
-            title: "二次元与 VTuber 直播",
-            badge: "识别+梗翻",
-            sample: "VTuber, Hololive, SuperChat, SC, Oshi(主推), Gacha(抽卡), 上舰, 单推, 歌回, 熟肉, 烤肉, 欧皇, 非酋"
+            titleZh: "二次元与 VTuber 直播",
+            titleEn: "ACG & VTuber Streams",
+            badgeZh: "识别+梗翻",
+            badgeEn: "ASR + Slang",
+            sampleZh: "VTuber, Hololive, SuperChat, SC, Oshi(主推), Gacha(抽卡), 上舰, 单推, 歌回, 熟肉, 烤肉, 欧皇, 非酋",
+            sampleEn: "VTuber, Hololive, SuperChat, SC, Oshi, Gacha, 歌回, 熟肉, 烤肉, 单推, 上舰"
         ),
         .init(
             id: "geo_resources",
-            title: "地理与自然资源",
-            badge: "识别+术语",
-            sample: "GIS, LiDAR, DEM, NDVI, GNSS, RTK, 遥感, 坐标参考系, 土地利用, 生态红线, 喀斯特, 含水层, 稀土, 碳汇"
+            titleZh: "地理与自然资源",
+            titleEn: "Geography & Natural Resources",
+            badgeZh: "识别+术语",
+            badgeEn: "ASR + Terms",
+            sampleZh: "GIS, LiDAR, DEM, NDVI, GNSS, RTK, 遥感, 坐标参考系, 土地利用, 生态红线, 喀斯特, 含水层, 稀土, 碳汇",
+            sampleEn: "GIS, LiDAR, DEM, NDVI, GNSS, RTK, Remote Sensing, CRS, Karst, Aquifer, Rare Earth, Carbon Sink"
         ),
         .init(
             id: "world_places",
-            title: "世界各国与知名地名",
-            badge: "识别+地名",
-            sample: "Aomori(青森), Hokkaido(北海道), Edinburgh(爱丁堡), Reykjavik(雷克雅未克), Zurich, Patagonia, 苏伊士运河, 马六甲海峡"
+            titleZh: "世界各国与知名地名",
+            titleEn: "World Countries & Places",
+            badgeZh: "识别+地名",
+            badgeEn: "ASR + Places",
+            sampleZh: "Aomori(青森), Hokkaido(北海道), Edinburgh(爱丁堡), Reykjavik(雷克雅未克), Zurich, Patagonia, 苏伊士运河, 马六甲海峡",
+            sampleEn: "Aomori, Hokkaido, Edinburgh, Reykjavik, Zurich, Patagonia, Suez Canal, Strait of Malacca"
         ),
         .init(
             id: "internet",
-            title: "互联网与直播平台",
-            badge: nil,
-            sample: "Twitch, Discord, TeamSpeak, YouTube, Bilibili, OBS, 推流, 弹幕, 直播间, UP主"
+            titleZh: "互联网与直播平台",
+            titleEn: "Streaming & Web Platforms",
+            badgeZh: nil,
+            badgeEn: nil,
+            sampleZh: "Twitch, Discord, TeamSpeak, YouTube, Bilibili, OBS, 推流, 弹幕, 直播间, UP主",
+            sampleEn: "Twitch, Discord, TeamSpeak, YouTube, Bilibili, OBS, Livestream, Danmaku"
         ),
         .init(
             id: "it",
-            title: "IT 与软件开发",
-            badge: nil,
-            sample: "GitHub, Docker, Kubernetes, Rust, Python, Flutter, API, SDK, SQLite, Debug"
+            titleZh: "IT 与软件开发",
+            titleEn: "IT & Software Engineering",
+            badgeZh: nil,
+            badgeEn: nil,
+            sampleZh: "GitHub, Docker, Kubernetes, Rust, Python, Flutter, API, SDK, SQLite, Debug",
+            sampleEn: "GitHub, Docker, Kubernetes, Rust, Python, Flutter, API, SDK, SQLite, Debug"
         ),
         .init(
             id: "ai",
-            title: "AI 与大模型",
-            badge: nil,
-            sample: "LLM, ASR, VAD, AEC, ONNX, GGUF, Whisper, Qwen, Hunyuan, Gemini, Claude"
+            titleZh: "AI 与大模型",
+            titleEn: "AI & Large Language Models",
+            badgeZh: nil,
+            badgeEn: nil,
+            sampleZh: "LLM, ASR, VAD, AEC, ONNX, GGUF, Whisper, Qwen, Hunyuan, Gemini, Claude",
+            sampleEn: "LLM, ASR, VAD, AEC, ONNX, GGUF, Whisper, Qwen, Hunyuan, Gemini, Claude"
         ),
         .init(
             id: "finance",
-            title: "金融与投资",
-            badge: nil,
-            sample: "IPO, ETF, PE, ROE, CPI, Fed, Nasdaq, 美联储, 量化, 期权"
+            titleZh: "金融与投资",
+            titleEn: "Finance & Investing",
+            badgeZh: nil,
+            badgeEn: nil,
+            sampleZh: "IPO, ETF, PE, ROE, CPI, Fed, Nasdaq, 美联储, 量化, 期权",
+            sampleEn: "IPO, ETF, PE, ROE, CPI, Fed, Nasdaq, Quantitative, Options"
         ),
         .init(
             id: "pro",
-            title: "商业与专业术语",
-            badge: nil,
-            sample: "KPI, OKR, ROI, SaaS, NDA, GDPR, Benchmark, SOTA, 临床, 病理"
+            titleZh: "商业与专业术语",
+            titleEn: "Business & Professional Terms",
+            badgeZh: nil,
+            badgeEn: nil,
+            sampleZh: "KPI, OKR, ROI, SaaS, NDA, GDPR, Benchmark, SOTA, 临床, 病理",
+            sampleEn: "KPI, OKR, ROI, SaaS, NDA, GDPR, Benchmark, SOTA, Clinical, Pathology"
         ),
     ]
 }
@@ -1239,11 +1445,18 @@ final class LiveTranscriptStore: ObservableObject {
 }
 
 enum SettingsSubTab: String, CaseIterable, Identifiable {
-    case engine = "引擎与模型"
-    case hotwords = "专业热词"
-    case overlay = "悬浮窗与断句"
+    case engine = "engine"
+    case hotwords = "hotwords"
+    case overlay = "overlay"
 
     var id: String { rawValue }
+    func title(isEn: Bool) -> String {
+        switch self {
+        case .engine: return isEn ? "Engines & Models" : "引擎与模型"
+        case .hotwords: return isEn ? "Hotwords & Glossaries" : "专业热词"
+        case .overlay: return isEn ? "Overlay & General" : "悬浮窗与通用"
+        }
+    }
     var icon: String {
         switch self {
         case .engine: return "cpu.fill"
@@ -1259,6 +1472,22 @@ enum SettingsSubTab: String, CaseIterable, Identifiable {
 
 @MainActor
 final class BabelViewModel: ObservableObject {
+    @Published var appLanguage: AppUILanguage = {
+        if let saved = UserDefaults.standard.string(forKey: "babelfloat.appLanguage"),
+           let lang = AppUILanguage(rawValue: saved) {
+            return lang
+        }
+        return .zh
+    }() {
+        didSet {
+            UserDefaults.standard.set(appLanguage.rawValue, forKey: "babelfloat.appLanguage")
+            onUILanguageChanged?()
+        }
+    }
+    var isEnglish: Bool { appLanguage == .en }
+    func L(_ zh: String, _ en: String) -> String { isEnglish ? en : zh }
+    var onUILanguageChanged: (() -> Void)?
+
     @Published var selectedTab: SidebarTab = .live
     @Published var selectedSettingsSubTab: SettingsSubTab = .engine
     @Published var isRunning = false
@@ -1382,7 +1611,7 @@ final class BabelViewModel: ObservableObject {
             if isRunning && activeProviderId == "siliconflow" { hasPendingModelChanges = true }
         }
     }
-    @Published var siliconFlowUseAsr: Bool = UserDefaults.standard.object(forKey: "babelfloat.sf.useAsr") as? Bool ?? true {
+    @Published var siliconFlowUseAsr: Bool = UserDefaults.standard.object(forKey: "babelfloat.sf.useAsr") as? Bool ?? false {
         didSet {
             UserDefaults.standard.set(siliconFlowUseAsr, forKey: "babelfloat.sf.useAsr")
             if isRunning && activeProviderId == "siliconflow" { hasPendingModelChanges = true }
@@ -1440,9 +1669,9 @@ final class BabelViewModel: ObservableObject {
         var list: [ProviderListItem] = [
             ProviderListItem(
                 id: "local",
-                name: "线下本地模型",
-                shortPill: "线下·本地",
-                subtitle: "离线零出网 · Apple Metal",
+                name: L("线下本地模型", "Local Models"),
+                shortPill: L("线下·本地", "Local"),
+                subtitle: L("离线零出网 · Apple Metal", "100% Offline · Apple Metal"),
                 icon: "desktopcomputer",
                 tint: .cyan,
                 isOnline: false,
@@ -1451,9 +1680,9 @@ final class BabelViewModel: ObservableObject {
             ),
             ProviderListItem(
                 id: "siliconflow",
-                name: "硅基流动",
-                shortPill: "线上·硅基",
-                subtitle: "国内直连 · 免费极速",
+                name: L("硅基流动", "SiliconFlow"),
+                shortPill: L("线上·硅基", "Cloud·SF"),
+                subtitle: L("国内直连 · 免费极速", "Fast CN Direct · Free Tier"),
                 icon: "cloud.bolt.fill",
                 tint: .mint,
                 isOnline: true,
@@ -1463,8 +1692,8 @@ final class BabelViewModel: ObservableObject {
             ProviderListItem(
                 id: "groq",
                 name: "Groq",
-                shortPill: "线上·Groq",
-                subtitle: "LPU 极速 · Whisper v3",
+                shortPill: L("线上·Groq", "Cloud·Groq"),
+                subtitle: L("LPU 极速 · Whisper v3", "LPU Speed · Whisper v3"),
                 icon: "bolt.fill",
                 tint: .orange,
                 isOnline: true,
@@ -1474,13 +1703,15 @@ final class BabelViewModel: ObservableObject {
         ]
         for cp in customProviders {
             let trimmedName = cp.name.trimmingCharacters(in: .whitespacesAndNewlines)
-            let displayName = trimmedName.isEmpty ? "自定义接入" : trimmedName
+            let displayName = trimmedName.isEmpty ? L("自定义接入", "Custom") : trimmedName
             let short = displayName.count > 6 ? String(displayName.prefix(6)) : displayName
             list.append(
                 ProviderListItem(
                     id: cp.id,
                     name: displayName,
-                    shortPill: cp.isLocalHostEndpoint ? "自建·\(short)" : "线上·\(short)",
+                    shortPill: cp.isLocalHostEndpoint
+                        ? L("自建·\(short)", "Self·\(short)")
+                        : L("线上·\(short)", "API·\(short)"),
                     subtitle: cp.mtModel.isEmpty ? cp.baseUrl : cp.mtModel,
                     icon: cp.isLocalHostEndpoint ? "server.rack" : "puzzlepiece.extension.fill",
                     tint: .purple,
@@ -1518,27 +1749,27 @@ final class BabelViewModel: ObservableObject {
             return nil
         case "siliconflow":
             if siliconFlowApiKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                return "请先填写硅基流动 API Key"
+                return L("请先填写硅基流动 API Key", "Enter SiliconFlow API Key first")
             }
             if !siliconFlowUseAsr && !siliconFlowUseMt {
-                return "请至少开启识别(ASR)或翻译(MT)其中一项"
+                return L("请至少开启识别(ASR)或翻译(MT)其中一项", "Enable at least ASR or MT")
             }
             return nil
         case "groq":
             if groqApiKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                return "请先填写 Groq API Key"
+                return L("请先填写 Groq API Key", "Enter Groq API Key first")
             }
             if !groqUseAsr && !groqUseMt {
-                return "请至少开启识别(ASR)或翻译(MT)其中一项"
+                return L("请至少开启识别(ASR)或翻译(MT)其中一项", "Enable at least ASR or MT")
             }
             return nil
         default:
-            return customProvider(id: id)?.missingReason ?? "未找到该自定义配置"
+            return customProvider(id: id)?.missingReason(isEn: isEnglish) ?? L("未找到该自定义配置", "Custom provider not found")
         }
     }
 
     func providerDisplayName(_ id: String) -> String {
-        allProviders.first(where: { $0.id == id })?.name ?? "线下本地模型"
+        allProviders.first(where: { $0.id == id })?.name ?? L("线下本地模型", "Local Models")
     }
 
     func cloudConfigDict(for providerId: String) -> [String: Any] {
@@ -1624,7 +1855,7 @@ final class BabelViewModel: ObservableObject {
     func addCustomProvider(from template: CustomProviderTemplate) {
         let newCfg = CustomProviderConfig(
             id: "custom-\(UUID().uuidString.prefix(8).lowercased())",
-            name: template.name,
+            name: template.defaultName(isEn: isEnglish),
             baseUrl: template.baseUrl,
             apiKey: "",
             useAsr: template.useAsr,
@@ -1635,7 +1866,10 @@ final class BabelViewModel: ObservableObject {
         )
         customProviders.append(newCfg)
         editingProviderId = newCfg.id
-        statusMessage = "已新建自定义接入「\(newCfg.name)」，填写完配置后点「启用此方案」即可使用（不影响当前运行方案）"
+        statusMessage = L(
+            "已新建自定义接入「\(newCfg.name)」，填写完配置后点「启用此方案」即可使用（不影响当前运行方案）",
+            "Created custom provider \"\(newCfg.name)\". Configure it below and click \"Activate\" when ready."
+        )
     }
 
     func deleteCustomProvider(id: String) {
@@ -1646,7 +1880,7 @@ final class BabelViewModel: ObservableObject {
         if editingProviderId == id {
             editingProviderId = activeProviderId
         }
-        statusMessage = "已删除该自定义模型接入"
+        statusMessage = L("已删除该自定义模型接入", "Deleted custom provider")
     }
 
     func updateCustomProvider(id: String, mutate: (inout CustomProviderConfig) -> Void) {
@@ -1666,7 +1900,7 @@ final class BabelViewModel: ObservableObject {
         switch selectedAsrEngine {
         case "sensevoice": return "SenseVoice-Small"
         case "whisper_turbo": return "Whisper Large-v3-Turbo"
-        default: return "Whisper Small 混合"
+        default: return L("Whisper Small 混合", "Whisper Small Hybrid")
         }
     }
 
@@ -1677,8 +1911,11 @@ final class BabelViewModel: ObservableObject {
             editingProviderId = id
             selectedSettingsSubTab = .engine
             showMainWindow(tab: .settings)
-            let reason = providerNotReadyReason(id) ?? "尚未完成配置"
-            statusMessage = "「\(providerDisplayName(id))」\(reason) — 已为你打开配置面板，当前运行方案不受影响"
+            let reason = providerNotReadyReason(id) ?? L("尚未完成配置", "Not configured yet")
+            statusMessage = L(
+                "「\(providerDisplayName(id))」\(reason) — 已为你打开配置面板，当前运行方案不受影响",
+                "\"\(providerDisplayName(id))\": \(reason) — opened settings without interrupting the active engine."
+            )
             return
         }
         let changed = activeProviderId != id
@@ -1687,7 +1924,10 @@ final class BabelViewModel: ObservableObject {
             applyModelChangesNow()
         } else {
             hasPendingModelChanges = false
-            statusMessage = "已启用「\(providerDisplayName(id))」：\(activeAsrShortName) + \(activeMtShortName)"
+            statusMessage = L(
+                "已启用「\(providerDisplayName(id))」：\(activeAsrShortName) + \(activeMtShortName)",
+                "Activated \"\(providerDisplayName(id))\": \(activeAsrShortName) + \(activeMtShortName)"
+            )
         }
     }
 
@@ -1717,7 +1957,7 @@ final class BabelViewModel: ObservableObject {
     @Published var fontSize: CGFloat = 15
     @Published var overlayOpacity: Double = 0.78
     @Published var endpointSilenceMs: Double = 420
-    @Published var maxSegmentMs: Double = 4500
+    @Published var maxSegmentMs: Double = 6000
 
     @Published var microphones: [MicDevice] = []
     @Published var selectedMicId: String? = nil
@@ -1786,7 +2026,7 @@ final class BabelViewModel: ObservableObject {
             refreshMics()
             refreshHistory()
         } else {
-            statusMessage = "未找到 libbabel_bridge.dylib"
+            statusMessage = L("未找到 libbabel_bridge.dylib", "libbabel_bridge.dylib not found")
         }
     }
 
@@ -1808,7 +2048,7 @@ final class BabelViewModel: ObservableObject {
                 let label = mb >= 1024 ? String(format: "%.2f GB", mb / 1024) : String(format: "%.1f MB", mb)
                 cache[rel] = (true, label)
             } else {
-                cache[rel] = (false, "未下载")
+                cache[rel] = (false, "")
             }
         }
         self.modelFileCache = cache
@@ -1845,11 +2085,138 @@ final class BabelViewModel: ObservableObject {
         }
     }
 
-    func copyToClipboard(_ text: String, notice: String = "已复制到剪贴板") {
+    func copyToClipboard(_ text: String, notice: String? = nil) {
         let pb = NSPasteboard.general
         pb.clearContents()
         pb.setString(text, forType: .string)
-        statusMessage = notice
+        statusMessage = notice ?? L("已复制到剪贴板", "Copied to clipboard")
+    }
+
+    enum CopySubtitleKind {
+        case translationsOnly
+        case bilingual
+        case originalsOnly
+        case srt
+        case formatted(ExportFormatOption)
+    }
+
+    private func formatTimestampMs(_ ms: Int, sep: String) -> String {
+        let clamped = max(0, ms)
+        let h = clamped / 3_600_000
+        let m = (clamped % 3_600_000) / 60_000
+        let s = (clamped % 60_000) / 1_000
+        let rem = clamped % 1_000
+        return String(format: "%02d:%02d:%02d%@%03d", h, m, s, sep, rem)
+    }
+
+    private func formatExportBody(_ seg: LiveSubtitle) -> String {
+        let prefix = includeSourceTag ? "[\(seg.sourceBadge(isEn: isEnglish))] " : ""
+        let src = seg.sourceText.trimmingCharacters(in: .whitespacesAndNewlines)
+        let tr = seg.translatedText.trimmingCharacters(in: .whitespacesAndNewlines)
+        let same = tr.isEmpty || tr == src
+        switch exportTrack {
+        case .bilingualTranslatedFirst:
+            return same ? "\(prefix)\(src)" : "\(prefix)\(tr)\n\(src)"
+        case .bilingualSourceFirst:
+            return same ? "\(prefix)\(src)" : "\(prefix)\(src)\n\(tr)"
+        case .translatedOnly:
+            return same ? "\(prefix)\(src)" : "\(prefix)\(tr)"
+        case .sourceOnly:
+            return "\(prefix)\(src)"
+        }
+    }
+
+    func formatSubtitlesForCopy(_ segments: [LiveSubtitle], kind: CopySubtitleKind) -> String {
+        switch kind {
+        case .translationsOnly:
+            return segments.compactMap { seg -> String? in
+                let tr = seg.translatedText.trimmingCharacters(in: .whitespacesAndNewlines)
+                let src = seg.sourceText.trimmingCharacters(in: .whitespacesAndNewlines)
+                let chosen = tr.isEmpty ? src : tr
+                return chosen.isEmpty ? nil : chosen
+            }.joined(separator: "\n")
+
+        case .originalsOnly:
+            return segments.compactMap { seg -> String? in
+                let src = seg.sourceText.trimmingCharacters(in: .whitespacesAndNewlines)
+                return src.isEmpty ? nil : src
+            }.joined(separator: "\n")
+
+        case .bilingual:
+            return segments.map { seg in
+                let hasTr = !seg.translatedText.isEmpty && seg.translatedText != seg.sourceText
+                let badge = seg.sourceBadge(isEn: isEnglish)
+                return hasTr
+                    ? "[\(seg.formattedTime)] [\(badge)] \(seg.sourceText)\n\(seg.translatedText)"
+                    : "[\(seg.formattedTime)] [\(badge)] \(seg.sourceText)"
+            }.joined(separator: "\n\n")
+
+        case .srt:
+            return formatSubtitlesForCopy(segments, kind: .formatted(.srt))
+
+        case .formatted(let fmt):
+            switch fmt {
+            case .srt:
+                return segments.enumerated().map { idx, seg in
+                    let start = formatTimestampMs(seg.startMs, sep: ",")
+                    let end = formatTimestampMs(max(seg.endMs, seg.startMs + 100), sep: ",")
+                    return "\(idx + 1)\n\(start) --> \(end)\n\(formatExportBody(seg))"
+                }.joined(separator: "\n\n")
+            case .vtt:
+                let body = segments.map { seg in
+                    let start = formatTimestampMs(seg.startMs, sep: ".")
+                    let end = formatTimestampMs(max(seg.endMs, seg.startMs + 100), sep: ".")
+                    return "\(start) --> \(end)\n\(formatExportBody(seg))"
+                }.joined(separator: "\n\n")
+                return "WEBVTT\n\n\(body)"
+            case .markdown:
+                let header = L("# BabelFloat 字幕导出\n\n", "# BabelFloat Subtitles\n\n")
+                let rows = segments.map { seg in
+                    let body = formatExportBody(seg).replacingOccurrences(of: "\n", with: "  \n  ")
+                    return "- **`[\(seg.formattedTime)]`** \(body)"
+                }.joined(separator: "\n")
+                return header + rows
+            case .txt:
+                return segments.map { seg in
+                    let body = formatExportBody(seg).replacingOccurrences(of: "\n", with: " | ")
+                    return "[\(seg.formattedTime)] \(body)"
+                }.joined(separator: "\n")
+            }
+        }
+    }
+
+    func copySubtitles(_ segments: [LiveSubtitle], kind: CopySubtitleKind) {
+        guard !segments.isEmpty else {
+            statusMessage = L("当前没有可复制的字幕内容", "No subtitles available to copy")
+            return
+        }
+        let text = formatSubtitlesForCopy(segments, kind: kind)
+        let n = segments.count
+        let notice: String = {
+            switch kind {
+            case .translationsOnly:
+                return L("已复制全部译文（\(n) 条）", "Copied \(n) translation(s) to clipboard")
+            case .originalsOnly:
+                return L("已复制全部原文（\(n) 条）", "Copied \(n) original line(s) to clipboard")
+            case .bilingual:
+                return L("已复制双语字幕（\(n) 条）", "Copied \(n) bilingual subtitle(s) to clipboard")
+            case .srt:
+                return L("已复制 SRT 字幕内容（\(n) 条）", "Copied SRT subtitle text (\(n) cue(s))")
+            case .formatted(let fmt):
+                let tag = fmt.fileExt.uppercased()
+                return L("已复制 \(tag) 字幕内容（\(n) 条）", "Copied \(tag) subtitle text (\(n) cue(s))")
+            }
+        }()
+        copyToClipboard(text, notice: notice)
+    }
+
+    func copySessionSubtitles(sessionId: String, kind: CopySubtitleKind) {
+        historyQueue.async { [weak self] in
+            let segs = RustEngineBridge.shared.getSegments(sessionId: sessionId)
+            DispatchQueue.main.async {
+                self?.copySubtitles(segs, kind: kind)
+            }
+        }
     }
 
     func selectHistorySession(_ id: String) {
@@ -1879,12 +2246,12 @@ final class BabelViewModel: ObservableObject {
 
     func modelFileSizeLabel(_ relPath: String) -> (exists: Bool, sizeText: String) {
         if let cached = modelFileCache[relPath] {
-            return cached
+            return cached.exists ? cached : (false, L("未下载", "Not downloaded"))
         }
         let full = (modelsDir as NSString).appendingPathComponent(relPath)
         guard let attrs = try? FileManager.default.attributesOfItem(atPath: full),
               let bytes = attrs[.size] as? Int64 else {
-            return (false, "未下载")
+            return (false, L("未下载", "Not downloaded"))
         }
         let mb = Double(bytes) / (1024 * 1024)
         let res = (true, mb >= 1024 ? String(format: "%.2f GB", mb / 1024) : String(format: "%.1f MB", mb))
@@ -1953,20 +2320,20 @@ final class BabelViewModel: ObservableObject {
     var engineModeBadgeTitle: String {
         let item = activeProviderItem
         if activeProviderId == "local" {
-            return "线下本地模型"
+            return L("线下本地模型", "Offline Local Models")
         }
         if !item.isReady {
-            return "\(item.name) 未配置 · 暂走本地"
+            return L("\(item.name) 未配置 · 暂走本地", "\(item.name) unconfigured · Local")
         }
         if let cp = customProvider(id: activeProviderId), cp.isLocalHostEndpoint {
-            return "自定义本地 · \(item.name)"
+            return L("自定义本地 · \(item.name)", "Self-Hosted · \(item.name)")
         }
-        return "线上 API · \(item.name)"
+        return L("线上 API · \(item.name)", "Cloud API · \(item.name)")
     }
 
     var engineShortPillTitle: String {
         let item = activeProviderItem
-        if !item.isReady { return "线下·本地" }
+        if !item.isReady { return L("线下·本地", "Local") }
         return item.shortPill
     }
 
@@ -1978,11 +2345,11 @@ final class BabelViewModel: ObservableObject {
 
     var activeProviderTagLabel: String {
         let item = activeProviderItem
-        if activeProviderId == "local" || !item.isReady { return "线下本地" }
+        if activeProviderId == "local" || !item.isReady { return L("线下本地", "Local") }
         if let cp = customProvider(id: activeProviderId), cp.isLocalHostEndpoint {
-            return "自建 · \(item.name)"
+            return L("自建 · \(item.name)", "Self · \(item.name)")
         }
-        return "线上 API · \(item.name)"
+        return L("线上 API · \(item.name)", "Cloud · \(item.name)")
     }
 
     var activeAsrShortName: String {
@@ -1996,14 +2363,14 @@ final class BabelViewModel: ObservableObject {
             }()
             let allPresets = SiliconFlowModelPreset.asrPresets + SiliconFlowModelPreset.groqAsrPresets
             if let p = allPresets.first(where: { $0.id == modelId }) {
-                return p.title
+                return p.title(isEn: isEnglish)
             }
             return modelId.split(separator: "/").last.map(String.init) ?? modelId
         }
         switch selectedAsrEngine {
         case "sensevoice": return "SenseVoice-Small"
         case "whisper_turbo": return "Whisper Large-v3-Turbo"
-        default: return "Whisper Small 混合"
+        default: return L("Whisper Small 混合", "Whisper Small Hybrid")
         }
     }
 
@@ -2018,12 +2385,12 @@ final class BabelViewModel: ObservableObject {
             }()
             let allPresets = SiliconFlowModelPreset.mtPresets + SiliconFlowModelPreset.groqMtPresets
             if let p = allPresets.first(where: { $0.id == modelId }) {
-                return p.title
+                return p.title(isEn: isEnglish)
             }
             return modelId.split(separator: "/").last.map(String.init) ?? modelId
         }
         if let item = MtModelOption.catalog.first(where: { $0.id == activeMtModelFilename }) {
-            return item.title
+            return item.title(isEn: isEnglish)
         }
         return activeMtModelFilename
     }
@@ -2039,26 +2406,36 @@ final class BabelViewModel: ObservableObject {
 
     var activeMtDisplayName: String {
         if let item = MtModelOption.catalog.first(where: { $0.id == activeMtModelFilename }) {
-            return "\(item.title) (Apple Metal)"
+            return "\(item.title(isEn: isEnglish)) (Apple Metal)"
         }
         return activeMtModelFilename
     }
 
     var activeAsrDisplaySummary: String {
-        isAsrOnline ? "\(activeAsrShortName) · \(activeProviderItem.name)" : "\(activeAsrShortName) (本地)"
+        isAsrOnline
+            ? "\(activeAsrShortName) · \(activeProviderItem.name)"
+            : "\(activeAsrShortName) (\(L("本地", "Local")))"
     }
 
     var activeMtDisplaySummary: String {
-        isMtOnline ? "\(activeMtShortName) · \(activeProviderItem.name)" : "\(activeMtShortName) (本地)"
+        isMtOnline
+            ? "\(activeMtShortName) · \(activeProviderItem.name)"
+            : "\(activeMtShortName) (\(L("本地", "Local")))"
     }
 
     func applyModelChangesNow() {
         hasPendingModelChanges = false
         guard isRunning else {
-            statusMessage = "已保存最新模型配置：\(activeAsrDisplaySummary) + \(activeMtDisplaySummary)"
+            statusMessage = L(
+                "已保存最新模型配置：\(activeAsrDisplaySummary) + \(activeMtDisplaySummary)",
+                "Saved model config: \(activeAsrDisplaySummary) + \(activeMtDisplaySummary)"
+            )
             return
         }
-        statusMessage = "正在应用新模型配置（\(activeAsrDisplaySummary) + \(activeMtDisplaySummary)）..."
+        statusMessage = L(
+            "正在应用新模型配置（\(activeAsrDisplaySummary) + \(activeMtDisplaySummary)）...",
+            "Applying new model config (\(activeAsrDisplaySummary) + \(activeMtDisplaySummary))..."
+        )
         stop { [weak self] in
             self?.start()
         }
@@ -2071,14 +2448,21 @@ final class BabelViewModel: ObservableObject {
         }
         let asrTitle = selectedAsrEngine == "whisper_turbo"
             ? "Whisper Large-v3-Turbo"
-            : (selectedAsrEngine == "sensevoice" ? "SenseVoice-Small" : "Whisper Small (中英混合)")
-        statusMessage = "已应用本机推荐方案（\(hardware.tierTitle)）：\(asrTitle) + \(activeMtModelFilename)"
+            : (selectedAsrEngine == "sensevoice" ? "SenseVoice-Small" : L("Whisper Small (中英混合)", "Whisper Small (Hybrid)"))
+        statusMessage = L(
+            "已应用本机推荐方案（\(hardware.tierTitle(isEn: false))）：\(asrTitle) + \(activeMtModelFilename)",
+            "Applied recommended preset (\(hardware.tierTitle(isEn: true))): \(asrTitle) + \(activeMtModelFilename)"
+        )
     }
 
     func downloadMtModel(_ option: MtModelOption) {
         guard isDownloadingModel == nil else { return }
         isDownloadingModel = option.id
-        statusMessage = "正在后台下载 \(option.title)（\(option.sizeHint)）..."
+        let optTitle = option.title(isEn: isEnglish)
+        statusMessage = L(
+            "正在后台下载 \(optTitle)（\(option.sizeHint)）...",
+            "Downloading \(optTitle) (\(option.sizeHint)) in background..."
+        )
         let dst = "\(modelsDir)/translator/\(option.id)"
         DispatchQueue.global(qos: .utility).async { [weak self] in
             let proc = Process()
@@ -2090,18 +2474,28 @@ final class BabelViewModel: ObservableObject {
                 DispatchQueue.main.async {
                     guard let self else { return }
                     self.isDownloadingModel = nil
+                    let titleNow = option.title(isEn: self.isEnglish)
                     if proc.terminationStatus == 0 {
                         self.rebuildModelFileCache()
                         self.selectedMtModelFile = option.id
-                        self.statusMessage = "\(option.title) 下载完成并已切换！"
+                        self.statusMessage = self.L(
+                            "\(titleNow) 下载完成并已切换！",
+                            "\(titleNow) downloaded and selected!"
+                        )
                     } else {
-                        self.statusMessage = "下载失败（退出码 \(proc.terminationStatus)），请检查网络后重试"
+                        self.statusMessage = self.L(
+                            "下载失败（退出码 \(proc.terminationStatus)），请检查网络后重试",
+                            "Download failed (exit code \(proc.terminationStatus)). Check network and retry."
+                        )
                     }
                 }
             } catch {
                 DispatchQueue.main.async {
                     self?.isDownloadingModel = nil
-                    self?.statusMessage = "下载启动失败：\(error.localizedDescription)"
+                    self?.statusMessage = self?.L(
+                        "下载启动失败：\(error.localizedDescription)",
+                        "Failed to start download: \(error.localizedDescription)"
+                    )
                 }
             }
         }
@@ -2117,9 +2511,15 @@ final class BabelViewModel: ObservableObject {
         let asrLabel: String = activeAsrDisplaySummary
         let mtLabel: String = activeMtDisplaySummary
         if isCloudMissingKey {
-            statusMessage = "当前方案未填 API Key，本次先使用本地模型（请在「模型与配置」填写 Key）"
+            statusMessage = L(
+                "当前方案未填 API Key，本次先使用本地模型（请在「模型与配置」填写 Key）",
+                "API key missing for active provider — using local models instead (configure in Models & Settings)."
+            )
         } else {
-            statusMessage = "正在启动引擎（\(asrLabel) + \(mtLabel)）..."
+            statusMessage = L(
+                "正在启动引擎（\(asrLabel) + \(mtLabel)）...",
+                "Starting engine (\(asrLabel) + \(mtLabel))..."
+            )
         }
         let cfg: [String: Any] = [
             "asr_engine": isSenseVoice ? "sensevoice" : "whisper",
@@ -2168,12 +2568,18 @@ final class BabelViewModel: ObservableObject {
                             do {
                                 try await self.scCapturer.start()
                             } catch {
-                                self.statusMessage = "系统音频权限未开启：请在「系统设置 → 隐私与安全性 → 录屏与系统录音」中勾选 BabelFloat 后重启"
+                                self.statusMessage = self.L(
+                                    "系统音频权限未开启：请在「系统设置 → 隐私与安全性 → 录屏与系统录音」中勾选 BabelFloat 后重启",
+                                    "System audio permission required: enable BabelFloat in System Settings → Privacy & Security → Screen & System Audio Recording, then restart."
+                                )
                             }
                         }
                     }
                 } else {
-                    self.statusMessage = "启动失败：\(res.error ?? "未知错误")"
+                    self.statusMessage = self.L(
+                        "启动失败：\(res.error ?? "未知错误")",
+                        "Failed to start: \(res.error ?? "Unknown error")"
+                    )
                 }
             }
         }
@@ -2234,10 +2640,13 @@ final class BabelViewModel: ObservableObject {
             hoverStore.isOverlayHovered = false
             panel?.ignoresMouseEvents = true
             startPanelInteractionMonitor()
-            statusMessage = "悬浮窗已开启穿透锁定：字幕区可穿透点击；移至右上角可点「🔒 解锁 / ⚙️ 配置」，或按住 Option(⌥) 临时操作"
+            statusMessage = L(
+                "悬浮窗已开启穿透锁定：字幕区可穿透点击；移至右上角可点「🔒 解锁 / ⚙️ 配置」，或按住 Option(⌥) 临时操作",
+                "Click-through locked: click passes through subtitles. Hover top-right to Unlock/Settings, or hold Option (⌥) temporarily."
+            )
         } else {
             panel?.ignoresMouseEvents = false
-            if statusMessage?.contains("穿透锁定") == true {
+            if statusMessage?.contains("穿透锁定") == true || statusMessage?.contains("Click-through locked") == true {
                 statusMessage = nil
             }
         }
@@ -2478,7 +2887,10 @@ final class BabelViewModel: ObservableObject {
         guard revisingSegmentId == nil else { return }
         revisingSegmentId = segmentId
         if retranslate {
-            statusMessage = "正在结合上下文重新翻译第 #\(segmentId) 条字幕..."
+            statusMessage = L(
+                "正在结合上下文重新翻译第 #\(segmentId) 条字幕...",
+                "Re-translating segment #\(segmentId) with surrounding context..."
+            )
         }
         let mtPath = "\(modelsDir)/translator/\(activeMtModelFilename)"
         let tgtLang = targetLang
@@ -2510,10 +2922,10 @@ final class BabelViewModel: ObservableObject {
                         self.selectedHistorySegments[idx] = updated
                     }
                     self.statusMessage = retranslate
-                        ? "已回溯修改原文并结合上下文完成重翻（#\(updated.id)）"
-                        : "已保存回溯修改（#\(updated.id)）"
+                        ? self.L("已回溯修改原文并结合上下文完成重翻（#\(updated.id)）", "Updated and context-retranslated segment #\(updated.id)")
+                        : self.L("已保存回溯修改（#\(updated.id)）", "Saved revision for segment #\(updated.id)")
                 case .failure(let e):
-                    self.statusMessage = "回溯修改失败：\(e.localizedDescription)"
+                    self.statusMessage = self.L("回溯修改失败：\(e.localizedDescription)", "Revision failed: \(e.localizedDescription)")
                 }
             }
         }
@@ -2522,7 +2934,10 @@ final class BabelViewModel: ObservableObject {
     func refineSessionTranslations(sessionId: String) {
         guard !isRefiningSession, revisingSegmentId == nil else { return }
         isRefiningSession = true
-        statusMessage = "正在基于前后句双向语境回溯精修本会话全部译文..."
+        statusMessage = L(
+            "正在基于前后句双向语境回溯精修本会话全部译文...",
+            "Refining all session translations with bidirectional context..."
+        )
         let mtPath = "\(modelsDir)/translator/\(activeMtModelFilename)"
         let tgtLang = targetLang
         let cloudJson = (try? JSONSerialization.data(withJSONObject: cloudConfigDict))
@@ -2547,10 +2962,10 @@ final class BabelViewModel: ObservableObject {
                         self.selectedHistorySegments = updatedSegs
                     }
                     self.statusMessage = revisedCount > 0
-                        ? "✨ 上下文语义回溯精修完成：共修正 \(revisedCount) 条译文语义"
-                        : "✨ 上下文语义检查完成：当前译文与前后语境一致"
+                        ? self.L("✨ 上下文语义回溯精修完成：共修正 \(revisedCount) 条译文语义", "✨ Context refinement complete: updated \(revisedCount) translation(s)")
+                        : self.L("✨ 上下文语义检查完成：当前译文与前后语境一致", "✨ Context check complete: translations already align with context")
                 case .failure(let e):
-                    self.statusMessage = "上下文语义精修失败：\(e.localizedDescription)"
+                    self.statusMessage = self.L("上下文语义精修失败：\(e.localizedDescription)", "Context refinement failed: \(e.localizedDescription)")
                 }
             }
         }
@@ -2567,7 +2982,10 @@ final class BabelViewModel: ObservableObject {
         isTestingCloud = true
         testingProviderId = targetId
         cloudTestSuccessByProvider[targetId] = nil
-        cloudTestMessageByProvider[targetId] = "正在测试「\(providerLabel)」接口与所选翻译模型..."
+        cloudTestMessageByProvider[targetId] = L(
+            "正在测试「\(providerLabel)」接口与所选翻译模型...",
+            "Testing \"\(providerLabel)\" API and selected MT model..."
+        )
         let dict = cloudConfigDict(for: targetId)
         let cloudJson = (try? JSONSerialization.data(withJSONObject: dict))
             .flatMap { String(data: $0, encoding: .utf8) } ?? "{}"
@@ -2581,10 +2999,16 @@ final class BabelViewModel: ObservableObject {
                 switch res {
                 case .success(let info):
                     self.cloudTestSuccessByProvider[targetId] = true
-                    self.cloudTestMessageByProvider[targetId] = "\(providerLabel) 连接成功（\(info.latencyMs)ms · \(info.model)）：\(info.sampleOutput)"
+                    self.cloudTestMessageByProvider[targetId] = self.L(
+                        "\(providerLabel) 连接成功（\(info.latencyMs)ms · \(info.model)）：\(info.sampleOutput)",
+                        "\(providerLabel) connected (\(info.latencyMs)ms · \(info.model)): \(info.sampleOutput)"
+                    )
                 case .failure(let e):
                     self.cloudTestSuccessByProvider[targetId] = false
-                    self.cloudTestMessageByProvider[targetId] = "\(providerLabel) 连接失败：\(e.localizedDescription)"
+                    self.cloudTestMessageByProvider[targetId] = self.L(
+                        "\(providerLabel) 连接失败：\(e.localizedDescription)",
+                        "\(providerLabel) connection failed: \(e.localizedDescription)"
+                    )
                 }
             }
         }
@@ -2592,12 +3016,12 @@ final class BabelViewModel: ObservableObject {
 
     func exportSubtitlesWithPanel(sessionId: String? = nil, format: ExportFormatOption? = nil) {
         guard let sid = sessionId ?? activeSessionId else {
-            statusMessage = "请先选择或开始一个会话再导出字幕"
+            statusMessage = L("请先选择或开始一个会话再导出字幕", "Select or start a session before exporting subtitles")
             return
         }
         let fmt = format ?? exportFormat
         let save = NSSavePanel()
-        save.nameFieldStringValue = "BabelFloat_字幕.\(fmt.fileExt)"
+        save.nameFieldStringValue = L("BabelFloat_字幕.\(fmt.fileExt)", "BabelFloat_Subtitles.\(fmt.fileExt)")
         if save.runModal() == .OK, let url = save.url {
             let res = RustEngineBridge.shared.exportSubtitles(
                 sessionId: sid,
@@ -2607,24 +3031,24 @@ final class BabelViewModel: ObservableObject {
                 dstPath: url.path
             )
             switch res {
-            case .success(let p): statusMessage = "字幕已导出：\(p)"
-            case .failure(let e): statusMessage = "导出失败：\(e.localizedDescription)"
+            case .success(let p): statusMessage = L("字幕已导出：\(p)", "Subtitles exported: \(p)")
+            case .failure(let e): statusMessage = L("导出失败：\(e.localizedDescription)", "Export failed: \(e.localizedDescription)")
             }
         }
     }
 
     func exportRecordingWithPanel(sessionId: String? = nil) {
         guard let sid = sessionId ?? activeSessionId else {
-            statusMessage = "请先选择或开始一个会话再导出录音"
+            statusMessage = L("请先选择或开始一个会话再导出录音", "Select or start a session before exporting audio")
             return
         }
         let save = NSSavePanel()
-        save.nameFieldStringValue = "BabelFloat_录音.wav"
+        save.nameFieldStringValue = L("BabelFloat_录音.wav", "BabelFloat_Recording.wav")
         if save.runModal() == .OK, let url = save.url {
             let res = RustEngineBridge.shared.exportRecording(sessionId: sid, dstPath: url.path)
             switch res {
-            case .success(let p): statusMessage = "录音已导出：\(p)"
-            case .failure(let e): statusMessage = "导出录音失败：\(e.localizedDescription)"
+            case .success(let p): statusMessage = L("录音已导出：\(p)", "Recording exported: \(p)")
+            case .failure(let e): statusMessage = L("导出录音失败：\(e.localizedDescription)", "Audio export failed: \(e.localizedDescription)")
             }
         }
     }
@@ -2659,7 +3083,7 @@ final class BabelViewModel: ObservableObject {
             try? fh.truncate(atOffset: 0)
             try? fh.close()
         }
-        statusMessage = "已清空诊断日志"
+        statusMessage = L("已清空诊断日志", "Diagnostic log cleared")
     }
 }
 
@@ -2671,7 +3095,7 @@ struct SidebarEngineStatusCard: View {
     @ObservedObject var vm: BabelViewModel
 
     var body: some View {
-        let onlineSlotLabel = vm.isActiveCustomLocalhost ? "自建" : "线上"
+        let onlineSlotLabel = vm.isActiveCustomLocalhost ? vm.L("自建", "Self") : vm.L("线上", "API")
         Button(action: {
             vm.editingProviderId = vm.activeProviderId
             vm.selectedSettingsSubTab = .engine
@@ -2693,7 +3117,7 @@ struct SidebarEngineStatusCard: View {
                 }
                 VStack(alignment: .leading, spacing: 3) {
                     HStack(spacing: 4) {
-                        Text(vm.isAsrOnline ? onlineSlotLabel : "本地")
+                        Text(vm.isAsrOnline ? onlineSlotLabel : vm.L("本地", "Local"))
                             .font(.system(size: 9, weight: .bold))
                             .foregroundColor(vm.isAsrOnline ? vm.engineAccentColor : .cyan)
                             .padding(.horizontal, 4)
@@ -2706,7 +3130,7 @@ struct SidebarEngineStatusCard: View {
                             .lineLimit(1)
                     }
                     HStack(spacing: 4) {
-                        Text(vm.isMtOnline ? onlineSlotLabel : "本地")
+                        Text(vm.isMtOnline ? onlineSlotLabel : vm.L("本地", "Local"))
                             .font(.system(size: 9, weight: .bold))
                             .foregroundColor(vm.isMtOnline ? vm.engineAccentColor : .cyan)
                             .padding(.horizontal, 4)
@@ -2733,7 +3157,7 @@ struct SidebarEngineStatusCard: View {
         .buttonStyle(.plain)
         .padding(.horizontal, 10)
         .padding(.bottom, 8)
-        .help("当前生效引擎（线上 API / 线下本地），单击前往修改模型配置")
+        .help(vm.L("当前生效引擎（线上 API / 线下本地），单击前往修改模型配置", "Active engine (Cloud API / Local). Click to configure models."))
     }
 }
 
@@ -2752,7 +3176,7 @@ struct MainDashboardView: View {
                         Text("BabelFloat")
                             .font(.system(size: 15, weight: .bold))
                             .foregroundColor(.white)
-                        Text("实时双语字幕助手")
+                        Text(vm.L("实时双语字幕助手", "Live Bilingual Subtitles"))
                             .font(.system(size: 10))
                             .foregroundColor(.white.opacity(0.5))
                     }
@@ -2772,7 +3196,7 @@ struct MainDashboardView: View {
                         HStack(spacing: 10) {
                             Image(systemName: tab.icon)
                                 .frame(width: 18)
-                            Text(tab.rawValue)
+                            Text(tab.title(isEn: vm.isEnglish))
                                 .font(.system(size: 13, weight: vm.selectedTab == tab ? .semibold : .regular))
                             Spacer()
                             if tab == .history && !vm.historySessions.isEmpty {
@@ -2798,14 +3222,45 @@ struct MainDashboardView: View {
 
                 Spacer()
 
-                // Quick overlay visibility toggle & primary CTA
-                VStack(spacing: 8) {
+                // Quick UI language switcher, overlay visibility toggle & primary CTA
+                VStack(spacing: 9) {
+                    // Instant 1-click ZH / EN interface language switcher
+                    HStack(spacing: 6) {
+                        Image(systemName: "globe")
+                            .font(.system(size: 11))
+                            .foregroundColor(.white.opacity(0.65))
+                        Text(vm.L("界面语言", "Language"))
+                            .font(.system(size: 11.5))
+                            .foregroundColor(.white.opacity(0.75))
+                        Spacer(minLength: 2)
+                        HStack(spacing: 2) {
+                            ForEach(AppUILanguage.allCases) { lang in
+                                let active = vm.appLanguage == lang
+                                Button(action: { vm.appLanguage = lang }) {
+                                    Text(lang.shortLabel)
+                                        .font(.system(size: 10.5, weight: active ? .bold : .medium))
+                                        .foregroundColor(active ? .black : .white.opacity(0.72))
+                                        .padding(.horizontal, 8)
+                                        .padding(.vertical, 3)
+                                        .background(active ? Color.cyan : Color.clear)
+                                        .cornerRadius(5)
+                                        .contentShape(Rectangle())
+                                }
+                                .buttonStyle(.plain)
+                            }
+                        }
+                        .padding(2)
+                        .background(Color.white.opacity(0.09))
+                        .cornerRadius(7)
+                    }
+                    .help(vm.L("切换软件界面语言（中文 / English）", "Switch app display language (中文 / English)"))
+
                     if vm.isClickThrough {
                         Button(action: { vm.setClickThrough(false) }) {
                             HStack(spacing: 5) {
                                 Image(systemName: "lock.open.fill")
                                     .font(.system(size: 11))
-                                Text("解锁悬浮窗穿透")
+                                Text(vm.L("解锁悬浮窗穿透", "Unlock Click-Through"))
                                     .font(.system(size: 11.5, weight: .semibold))
                             }
                             .frame(maxWidth: .infinity)
@@ -2820,10 +3275,10 @@ struct MainDashboardView: View {
                             .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
-                        .help("解除悬浮窗鼠标穿透锁定，恢复悬浮窗工具栏与拖拽缩放")
+                        .help(vm.L("解除悬浮窗鼠标穿透锁定，恢复悬浮窗工具栏与拖拽缩放", "Unlock overlay click-through to restore toolbar and resizing"))
                     }
 
-                    Toggle("显示悬浮字幕窗", isOn: Binding(
+                    Toggle(vm.L("显示悬浮字幕窗", "Floating Overlay"), isOn: Binding(
                         get: { vm.isOverlayVisible },
                         set: { vm.setOverlayVisible($0) }
                     ))
@@ -2834,7 +3289,7 @@ struct MainDashboardView: View {
                     Button(action: { vm.toggleStartStop() }) {
                         HStack {
                             Image(systemName: vm.isRunning ? "stop.fill" : "play.fill")
-                            Text(vm.isRunning ? "停止识别" : "开始实时字幕")
+                            Text(vm.isRunning ? vm.L("停止识别", "Stop Capture") : vm.L("开始实时字幕", "Start Subtitles"))
                                 .font(.system(size: 13, weight: .semibold))
                         }
                         .frame(maxWidth: .infinity)
@@ -2889,11 +3344,12 @@ struct MainDashboardView: View {
 
 struct AudioMetersBar: View {
     @ObservedObject var levels: AudioLevelStore
+    let isEn: Bool
 
     var body: some View {
         HStack(spacing: 18) {
-            AudioMeterRow(label: "系统声音", level: levels.systemLevel, color: .cyan)
-            AudioMeterRow(label: "麦克风", level: levels.micLevel, color: .mint)
+            AudioMeterRow(label: isEn ? "System Audio" : "系统声音", level: levels.systemLevel, color: .cyan)
+            AudioMeterRow(label: isEn ? "Microphone" : "麦克风", level: levels.micLevel, color: .mint)
         }
     }
 }
@@ -2908,20 +3364,20 @@ struct LiveConsoleTab: View {
             VStack(alignment: .leading, spacing: 11) {
                 // Row 1: Title + Source & Target Language Pickers
                 HStack(spacing: 12) {
-                    Text("采集与翻译控制")
+                    Text(vm.L("采集与翻译控制", "Capture & Translation"))
                         .font(.system(size: 14, weight: .semibold))
                         .foregroundColor(.white)
                     Spacer()
-                    Picker("源语种", selection: $vm.sourceLang) {
-                        Text("自动检测").tag("auto")
-                        Text("中文（中英混说）").tag("zh")
+                    Picker(vm.L("源语种", "Source"), selection: $vm.sourceLang) {
+                        Text(vm.L("自动检测", "Auto Detect")).tag("auto")
+                        Text(vm.L("中文（中英混说）", "Chinese (ZH/EN Mix)")).tag("zh")
                         Text("English").tag("en")
                         Text("日本語").tag("ja")
                         Text("한국어").tag("ko")
                     }
-                    .frame(width: 210)
+                    .frame(width: 215)
 
-                    Picker("目标语种", selection: Binding(
+                    Picker(vm.L("目标语种", "Target"), selection: Binding(
                         get: { vm.targetLang },
                         set: { vm.setTargetLang($0) }
                     )) {
@@ -2935,7 +3391,7 @@ struct LiveConsoleTab: View {
 
                 // Row 2: Unmistakable Active Engine Switcher (separated from Config: clicking unconfigured jumps to config without breaking active engine!)
                 HStack(spacing: 10) {
-                    Text("启用方案：")
+                    Text(vm.L("启用方案：", "Engine:"))
                         .font(.system(size: 12))
                         .foregroundColor(.white.opacity(0.65))
                         .fixedSize()
@@ -2951,7 +3407,7 @@ struct LiveConsoleTab: View {
                                             .lineLimit(1)
                                             .fixedSize()
                                         if !item.isReady {
-                                            Text("未配")
+                                            Text(vm.L("未配", "Setup"))
                                                 .font(.system(size: 9, weight: .medium))
                                                 .foregroundColor(.orange.opacity(0.9))
                                                 .padding(.horizontal, 4)
@@ -2969,7 +3425,9 @@ struct LiveConsoleTab: View {
                                     .contentShape(Rectangle())
                                 }
                                 .buttonStyle(.plain)
-                                .help(item.isReady ? "单击立即启用「\(item.name)」" : "「\(item.name)」尚未配置，单击前往填写（不影响当前运行方案）")
+                                .help(item.isReady
+                                      ? vm.L("单击立即启用「\(item.name)」", "Click to activate \"\(item.name)\"")
+                                      : vm.L("「\(item.name)」尚未配置，单击前往填写（不影响当前运行方案）", "\"\(item.name)\" is not configured yet. Click to open settings."))
                             }
                         }
                         .padding(3)
@@ -2986,7 +3444,7 @@ struct LiveConsoleTab: View {
                             Image(systemName: "slider.horizontal.3")
                                 .font(.system(size: 10.5))
                                 .foregroundColor(vm.engineAccentColor)
-                            Text("配置 / 接入模型")
+                            Text(vm.L("配置 / 接入模型", "Models / APIs"))
                                 .font(.system(size: 11.5, weight: .medium))
                                 .foregroundColor(.white.opacity(0.88))
                                 .lineLimit(1)
@@ -3005,19 +3463,19 @@ struct LiveConsoleTab: View {
                     .buttonStyle(.plain)
                 }
 
-                Picker("采集模式", selection: $vm.captureMode) {
+                Picker(vm.L("采集模式", "Capture"), selection: $vm.captureMode) {
                     ForEach(CaptureModeOption.allCases) { opt in
-                        Text(opt.fullLabel).tag(opt)
+                        Text(opt.fullLabel(isEn: vm.isEnglish)).tag(opt)
                     }
                 }
                 .pickerStyle(.segmented)
 
                 HStack(spacing: 12) {
-                    Text("麦克风：").font(.system(size: 12)).foregroundColor(.white.opacity(0.75))
+                    Text(vm.L("麦克风：", "Mic:")).font(.system(size: 12)).foregroundColor(.white.opacity(0.75))
                     Picker("", selection: $vm.selectedMicId) {
-                        Text("跟随系统默认麦克风（推荐）").tag(String?.none)
+                        Text(vm.L("跟随系统默认麦克风（推荐）", "System Default Microphone (Recommended)")).tag(String?.none)
                         ForEach(vm.microphones) { mic in
-                            Text(mic.isDefault ? "\(mic.name) [系统默认]" : mic.name).tag(Optional(mic.id))
+                            Text(mic.isDefault ? "\(mic.name) [\(vm.L("系统默认", "Default"))]" : mic.name).tag(Optional(mic.id))
                         }
                     }
                     .labelsHidden()
@@ -3026,20 +3484,20 @@ struct LiveConsoleTab: View {
                     Button(action: { vm.refreshMics() }) {
                         Image(systemName: "arrow.clockwise")
                     }
-                    .help("刷新麦克风列表")
+                    .help(vm.L("刷新麦克风列表", "Refresh microphone list"))
 
                     Spacer()
 
-                    Toggle("同步录制 WAV", isOn: $vm.recordAudio)
+                    Toggle(vm.L("同步录制 WAV", "Record WAV"), isOn: $vm.recordAudio)
                         .font(.system(size: 12))
 
-                    Toggle("外放回声消除 (AEC)", isOn: $vm.enableAec)
+                    Toggle(vm.L("外放回声消除 (AEC)", "Echo Cancel (AEC)"), isOn: $vm.enableAec)
                         .font(.system(size: 12))
-                        .help("参考 TeamSpeak / WebRTC AEC：系统+麦同时采集时自动抑制外放回声，防止重复识别和重复录制")
+                        .help(vm.L("参考 TeamSpeak / WebRTC AEC：系统+麦同时采集时自动抑制外放回声，防止重复识别和重复录制", "Suppresses speaker echo in System+Mic mode to prevent duplicate captions."))
                 }
 
                 // Dual live meters (isolated observer — 50Hz updates never re-render pickers/settings!)
-                AudioMetersBar(levels: vm.audioLevels)
+                AudioMetersBar(levels: vm.audioLevels, isEn: vm.isEnglish)
             }
             .padding(16)
             .background(Color.white.opacity(0.05))
@@ -3047,16 +3505,19 @@ struct LiveConsoleTab: View {
 
             // Live bilingual transcript stream
             VStack(alignment: .leading, spacing: 8) {
-                HStack(spacing: 10) {
-                    Text("本次实时字幕流（\(transcript.segments.count) 条）")
+                HStack(spacing: 8) {
+                    Text(vm.L("实时字幕（\(transcript.segments.count) 条）", "Live (\(transcript.segments.count))"))
                         .font(.system(size: 13, weight: .semibold))
                         .foregroundColor(.white.opacity(0.88))
+                        .lineLimit(1)
+                        .fixedSize(horizontal: true, vertical: false)
                     Button(action: { vm.autoFollowLive.toggle() }) {
                         HStack(spacing: 4) {
                             Image(systemName: vm.autoFollowLive ? "arrow.down.to.line.circle.fill" : "arrow.down.to.line")
                                 .font(.system(size: 11))
-                            Text(vm.autoFollowLive ? "实时跟随中" : "已暂停跟随")
+                            Text(vm.autoFollowLive ? vm.L("实时跟随", "Follow") : vm.L("已暂停", "Paused"))
                                 .font(.system(size: 11, weight: .semibold))
+                                .lineLimit(1)
                         }
                         .foregroundColor(vm.autoFollowLive ? .cyan : .white.opacity(0.65))
                         .padding(.horizontal, 8)
@@ -3064,34 +3525,82 @@ struct LiveConsoleTab: View {
                         .background((vm.autoFollowLive ? Color.cyan : Color.white).opacity(0.15))
                         .cornerRadius(6)
                         .contentShape(Rectangle())
+                        .fixedSize(horizontal: true, vertical: false)
                     }
                     .buttonStyle(.plain)
-                    .help(vm.autoFollowLive ? "当前默认实时跟随正在说的内容（点击可暂停滚动以回看历史）" : "点击恢复实时跟随最新字幕")
-                    Spacer()
-                    Toggle("显示修改对比", isOn: $vm.showRevisionDiff)
+                    .help(vm.autoFollowLive
+                          ? vm.L("当前默认实时跟随正在说的内容（点击可暂停滚动以回看历史）", "Auto-scrolling to latest captions (click to pause)")
+                          : vm.L("点击恢复实时跟随最新字幕", "Click to resume auto-follow"))
+                    Spacer(minLength: 4)
+                    Toggle(vm.L("修改对比", "Diff"), isOn: $vm.showRevisionDiff)
                         .toggleStyle(.checkbox)
                         .font(.system(size: 11))
                         .foregroundColor(.white.opacity(0.75))
+                        .fixedSize()
                     Button(action: {
                         if let sid = vm.activeSessionId {
                             vm.refineSessionTranslations(sessionId: sid)
                         }
                     }) {
-                        Label(vm.isRefiningSession ? "精修中..." : "上下文精修译文", systemImage: "sparkles")
+                        Label(vm.isRefiningSession ? vm.L("精修中...", "Refining...") : vm.L("上下文精修", "Refine"), systemImage: "sparkles")
+                            .lineLimit(1)
                     }
+                    .fixedSize()
                     .disabled(vm.activeSessionId == nil || transcript.segments.isEmpty || vm.isRefiningSession)
-                    .help("结合前后句（±2句）上下文重新审校本会话全部译文，自动修正多义词、代词与断句语义偏差")
-                    Button("导出 SRT") { vm.exportSubtitlesWithPanel(format: .srt) }
-                        .disabled(vm.activeSessionId == nil)
-                    Button("导出录音 WAV") { vm.exportRecordingWithPanel() }
-                        .disabled(vm.activeSessionId == nil)
+                    .help(vm.L("结合前后句（±2句）上下文重新审校本会话全部译文，自动修正多义词、代词与断句语义偏差", "Refine all translations using ±2 surrounding sentences"))
+
+                    Button(action: {
+                        vm.copySubtitles(transcript.segments, kind: .translationsOnly)
+                    }) {
+                        Label(vm.L("复制译文", "Copy Trans"), systemImage: "doc.on.doc")
+                            .lineLimit(1)
+                    }
+                    .fixedSize()
+                    .disabled(transcript.segments.isEmpty)
+                    .help(vm.L("一键直接复制本次全部翻译内容", "Copy all live translations directly"))
+
+                    Menu {
+                        Button(vm.L("复制全部译文", "Copy All Translations")) {
+                            vm.copySubtitles(transcript.segments, kind: .translationsOnly)
+                        }
+                        Button(vm.L("复制双语字幕", "Copy Bilingual")) {
+                            vm.copySubtitles(transcript.segments, kind: .bilingual)
+                        }
+                        Button(vm.L("复制全部原文", "Copy All Originals")) {
+                            vm.copySubtitles(transcript.segments, kind: .originalsOnly)
+                        }
+                        Divider()
+                        Button(vm.L("复制 SRT 字幕内容", "Copy SRT Subtitle Text")) {
+                            vm.copySubtitles(transcript.segments, kind: .srt)
+                        }
+                        Button(vm.L("复制 Markdown 纪要", "Copy Markdown Notes")) {
+                            vm.copySubtitles(transcript.segments, kind: .formatted(.markdown))
+                        }
+                    } label: {
+                        Text(vm.L("复制字幕", "Copy Sub"))
+                            .lineLimit(1)
+                    }
+                    .fixedSize()
+                    .disabled(transcript.segments.isEmpty)
+                    .help(vm.L("直接复制译文、双语全文、原文或 SRT/MD 字幕文件内容", "Directly copy translations, bilingual text, or SRT/MD subtitle content"))
+
+                    Menu {
+                        Button(vm.L("导出 SRT 字幕文件", "Export SRT File")) { vm.exportSubtitlesWithPanel(format: .srt) }
+                        Button(vm.L("导出录音 WAV 文件", "Export WAV Audio")) { vm.exportRecordingWithPanel() }
+                    } label: {
+                        Text(vm.L("导出", "Export"))
+                            .lineLimit(1)
+                    }
+                    .fixedSize()
+                    .disabled(vm.activeSessionId == nil)
+                    .help(vm.L("导出 SRT 字幕文件或原始录音 WAV", "Export SRT subtitle file or raw WAV recording"))
                 }
 
                 ScrollViewReader { proxy in
                     ScrollView {
                         LazyVStack(alignment: .leading, spacing: 10) {
                             if transcript.segments.isEmpty {
-                                Text("点击左侧「开始实时字幕」或悬浮窗上的 ▶ 开始监听，所有识别与翻译结果会同步保存在「历史记录」中。")
+                                Text(vm.L("点击左侧「开始实时字幕」或悬浮窗上的 ▶ 开始监听，所有识别与翻译结果会同步保存在「历史记录」中。", "Click \"Start Subtitles\" on the left or ▶ on the floating bar to begin. All captions are saved to History."))
                                     .font(.system(size: 13))
                                     .foregroundColor(.white.opacity(0.45))
                                     .padding(.vertical, 32)
@@ -3102,11 +3611,12 @@ struct LiveConsoleTab: View {
                                         seg: seg,
                                         fontSize: 14,
                                         showOriginal: true,
+                                        isEn: vm.isEnglish,
                                         showRevisionDiff: vm.showRevisionDiff,
                                         isRevising: vm.revisingSegmentId == seg.id,
                                         autoOpenEdit: vm.requestedEditSegmentId == seg.id,
                                         onCopy: { text in
-                                            vm.copyToClipboard(text, notice: "已复制该条字幕")
+                                            vm.copyToClipboard(text, notice: vm.L("已复制该条字幕", "Copied subtitle"))
                                         },
                                         onRevise: (!seg.isDraft && vm.activeSessionId != nil) ? { newSrc, newTr, retranslate in
                                             if let sid = vm.activeSessionId {
@@ -3193,7 +3703,7 @@ struct HistoryTab: View {
             // Left Session List
             VStack(spacing: 8) {
                 HStack {
-                    TextField("搜索标题或字幕内容...", text: $vm.historySearch)
+                    TextField(vm.L("搜索会话或字幕...", "Search sessions..."), text: $vm.historySearch)
                         .textFieldStyle(.roundedBorder)
                         .onChange(of: vm.historySearch) { _ in
                             vm.refreshHistory()
@@ -3201,14 +3711,16 @@ struct HistoryTab: View {
                     Button(action: { vm.refreshHistory() }) {
                         Image(systemName: "arrow.clockwise")
                     }
-                    .help("刷新历史记录")
+                    .help(vm.L("刷新历史记录", "Refresh history"))
                 }
                 .padding(.horizontal, 12)
                 .padding(.top, 12)
 
                 if vm.historySessions.isEmpty {
                     Spacer()
-                    Text(vm.historySearch.isEmpty ? "暂无历史记录" : "未找到包含「\(vm.historySearch)」的会话")
+                    Text(vm.historySearch.isEmpty
+                         ? vm.L("暂无历史记录", "No sessions yet")
+                         : vm.L("未找到包含「\(vm.historySearch)」的会话", "No sessions matching \"\(vm.historySearch)\""))
                         .font(.system(size: 13))
                         .foregroundColor(.white.opacity(0.45))
                     Spacer()
@@ -3223,7 +3735,7 @@ struct HistoryTab: View {
                                 .foregroundColor(.white)
                                 .lineLimit(1)
                             HStack(spacing: 6) {
-                                Text(session.captureModeLabel)
+                                Text(session.captureModeLabel(isEn: vm.isEnglish))
                                 Text("·")
                                 Text(session.formattedDuration)
                                 if session.audioPath != nil {
@@ -3237,12 +3749,22 @@ struct HistoryTab: View {
                         .padding(.vertical, 4)
                         .tag(session.id)
                         .contextMenu {
-                            Button("导出 SRT 字幕...") { vm.exportSubtitlesWithPanel(sessionId: session.id, format: .srt) }
-                            if session.audioPath != nil {
-                                Button("导出 WAV 录音...") { vm.exportRecordingWithPanel(sessionId: session.id) }
+                            Button(vm.L("复制全部译文", "Copy All Translations")) {
+                                vm.copySessionSubtitles(sessionId: session.id, kind: .translationsOnly)
+                            }
+                            Button(vm.L("复制 SRT 字幕内容", "Copy SRT Subtitle Text")) {
+                                vm.copySessionSubtitles(sessionId: session.id, kind: .srt)
+                            }
+                            Button(vm.L("复制双语全文", "Copy Bilingual Text")) {
+                                vm.copySessionSubtitles(sessionId: session.id, kind: .bilingual)
                             }
                             Divider()
-                            Button("删除此会话", role: .destructive) { vm.deleteHistorySession(session.id) }
+                            Button(vm.L("导出 SRT 字幕...", "Export SRT Subtitles...")) { vm.exportSubtitlesWithPanel(sessionId: session.id, format: .srt) }
+                            if session.audioPath != nil {
+                                Button(vm.L("导出 WAV 录音...", "Export WAV Audio...")) { vm.exportRecordingWithPanel(sessionId: session.id) }
+                            }
+                            Divider()
+                            Button(vm.L("删除此会话", "Delete Session"), role: .destructive) { vm.deleteHistorySession(session.id) }
                         }
                     }
                     .listStyle(.inset)
@@ -3263,7 +3785,7 @@ struct HistoryTab: View {
                                 .foregroundColor(.white)
                                 .lineLimit(1)
                             if histRevisedCount > 0 {
-                                Text("✨ \(histRevisedCount) 条回溯修订")
+                                Text(vm.L("✨ \(histRevisedCount) 条回溯修订", "✨ \(histRevisedCount) refined"))
                                     .font(.system(size: 10.5, weight: .semibold))
                                     .foregroundColor(.orange)
                                     .padding(.horizontal, 7)
@@ -3276,16 +3798,19 @@ struct HistoryTab: View {
                             Button(role: .destructive, action: { vm.deleteHistorySession(session.id) }) {
                                 Image(systemName: "trash")
                             }
-                            .help("删除会话")
+                            .help(vm.L("删除会话", "Delete session"))
                         }
 
                         HStack(spacing: 10) {
-                            Text("\(session.captureModeLabel) · 时长 \(session.formattedDuration) · 共 \(vm.selectedHistorySegments.count) 条字幕")
+                            Text(vm.L(
+                                "\(session.captureModeLabel(isEn: false)) · 时长 \(session.formattedDuration) · 共 \(vm.selectedHistorySegments.count) 条字幕",
+                                "\(session.captureModeLabel(isEn: true)) · \(session.formattedDuration) · \(vm.selectedHistorySegments.count) captions"
+                            ))
                                 .font(.system(size: 12))
                                 .foregroundColor(.white.opacity(0.58))
                                 .lineLimit(1)
                             Spacer()
-                            Toggle("显示回溯对比", isOn: $vm.showRevisionDiff)
+                            Toggle(vm.L("显示回溯对比", "Show Diff"), isOn: $vm.showRevisionDiff)
                                 .toggleStyle(.checkbox)
                                 .font(.system(size: 12))
                                 .foregroundColor(.white.opacity(0.82))
@@ -3293,13 +3818,13 @@ struct HistoryTab: View {
                             Button(action: {
                                 vm.refineSessionTranslations(sessionId: session.id)
                             }) {
-                                Label(vm.isRefiningSession ? "语义精修中..." : "全篇上下文精修", systemImage: "sparkles")
+                                Label(vm.isRefiningSession ? vm.L("语义精修中...", "Refining...") : vm.L("全篇上下文精修", "Refine All"), systemImage: "sparkles")
                                     .font(.system(size: 11.5, weight: .medium))
                                     .fixedSize()
                             }
                             .buttonStyle(.bordered)
                             .disabled(vm.selectedHistorySegments.isEmpty || vm.isRefiningSession)
-                            .help("结合每条字幕前后 ±2 句的完整上下文重新审校译文")
+                            .help(vm.L("结合每条字幕前后 ±2 句的完整上下文重新审校译文", "Refine all translations using ±2 surrounding sentences"))
                         }
                     }
 
@@ -3311,17 +3836,17 @@ struct HistoryTab: View {
                     // Clean 2-row Export options card (zero wrapped text or button truncation!)
                     VStack(alignment: .leading, spacing: 8) {
                         HStack(spacing: 12) {
-                            Picker("格式", selection: $vm.exportFormat) {
-                                ForEach(ExportFormatOption.allCases) { f in Text(f.label).tag(f) }
+                            Picker(vm.L("格式", "Format"), selection: $vm.exportFormat) {
+                                ForEach(ExportFormatOption.allCases) { f in Text(f.label(isEn: vm.isEnglish)).tag(f) }
                             }
-                            .frame(width: 170)
+                            .frame(width: 185)
 
-                            Picker("轨道", selection: $vm.exportTrack) {
-                                ForEach(ExportTrackOption.allCases) { t in Text(t.label).tag(t) }
+                            Picker(vm.L("轨道", "Track"), selection: $vm.exportTrack) {
+                                ForEach(ExportTrackOption.allCases) { t in Text(t.label(isEn: vm.isEnglish)).tag(t) }
                             }
-                            .frame(width: 195)
+                            .frame(width: 225)
 
-                            Toggle("包含音源标记", isOn: $vm.includeSourceTag)
+                            Toggle(vm.L("包含音源标记", "Source Tag"), isOn: $vm.includeSourceTag)
                                 .font(.system(size: 12))
                                 .fixedSize()
 
@@ -3329,27 +3854,42 @@ struct HistoryTab: View {
                         }
 
                         HStack(spacing: 8) {
-                            Button("复制全文") {
-                                let allText = displayedSegments.map { seg in
-                                    let hasTr = !seg.translatedText.isEmpty && seg.translatedText != seg.sourceText
-                                    return hasTr
-                                        ? "[\(seg.formattedTime)] [\(seg.sourceBadge)] \(seg.sourceText)\n\(seg.translatedText)"
-                                        : "[\(seg.formattedTime)] [\(seg.sourceBadge)] \(seg.sourceText)"
-                                }.joined(separator: "\n\n")
-                                vm.copyToClipboard(allText, notice: "已复制全部字幕（\(displayedSegments.count) 条）")
+                            Button(action: {
+                                vm.copySubtitles(displayedSegments, kind: .translationsOnly)
+                            }) {
+                                Label(vm.L("复制译文", "Copy Trans"), systemImage: "doc.on.doc")
+                            }
+                            .buttonStyle(.bordered)
+                            .fixedSize()
+                            .disabled(displayedSegments.isEmpty)
+                            .help(vm.L("一键复制本会话全部翻译内容", "Copy all translations directly"))
+
+                            Button(action: {
+                                vm.copySubtitles(displayedSegments, kind: .formatted(vm.exportFormat))
+                            }) {
+                                let tag = vm.exportFormat.fileExt.uppercased()
+                                Label(vm.L("复制 \(tag)", "Copy \(tag)"), systemImage: "captions.bubble")
+                            }
+                            .buttonStyle(.bordered)
+                            .fixedSize()
+                            .disabled(displayedSegments.isEmpty)
+                            .help(vm.L("按上方所选格式与轨道直接复制字幕文件内容（SRT / VTT / MD / TXT）", "Copy full formatted subtitle file content directly"))
+
+                            Button(vm.L("复制双语", "Copy Bilingual")) {
+                                vm.copySubtitles(displayedSegments, kind: .bilingual)
                             }
                             .buttonStyle(.bordered)
                             .fixedSize()
                             .disabled(displayedSegments.isEmpty)
 
-                            Button("导出字幕") {
+                            Button(vm.L("导出字幕", "Export File")) {
                                 vm.exportSubtitlesWithPanel(sessionId: session.id)
                             }
                             .buttonStyle(.borderedProminent)
                             .fixedSize()
 
                             if session.audioPath != nil {
-                                Button("导出录音 WAV") {
+                                Button(vm.L("导出 WAV", "Export WAV")) {
                                     vm.exportRecordingWithPanel(sessionId: session.id)
                                 }
                                 .buttonStyle(.bordered)
@@ -3357,10 +3897,6 @@ struct HistoryTab: View {
                             }
 
                             Spacer()
-                            Text("点击铅笔图标可回溯修改单条原文与译文")
-                                .font(.system(size: 10.5))
-                                .foregroundColor(.white.opacity(0.45))
-                                .lineLimit(1)
                         }
                     }
                     .padding(10)
@@ -3371,7 +3907,7 @@ struct HistoryTab: View {
                     ScrollView {
                         LazyVStack(alignment: .leading, spacing: 8) {
                             if displayedSegments.isEmpty {
-                                Text("此会话未记录到有效语音字幕")
+                                Text(vm.L("此会话未记录到有效语音字幕", "No speech captions recorded in this session"))
                                     .font(.system(size: 13))
                                     .foregroundColor(.white.opacity(0.45))
                                     .padding(.vertical, 30)
@@ -3382,13 +3918,14 @@ struct HistoryTab: View {
                                         seg: seg,
                                         fontSize: 14,
                                         showOriginal: true,
+                                        isEn: vm.isEnglish,
                                         showRevisionDiff: vm.showRevisionDiff,
                                         isRevising: vm.revisingSegmentId == seg.id,
                                         onSeek: session.audioPath != nil ? {
                                             vm.audioPlayer.seek(toSeconds: Double(seg.startMs) / 1000.0)
                                         } : nil,
                                         onCopy: { text in
-                                            vm.copyToClipboard(text, notice: "已复制该条字幕")
+                                            vm.copyToClipboard(text, notice: vm.L("已复制该条字幕", "Copied subtitle"))
                                         },
                                         onRevise: { newSrc, newTr, retranslate in
                                             vm.reviseSegment(
@@ -3418,7 +3955,7 @@ struct HistoryTab: View {
                     .cornerRadius(10)
                 } else {
                     Spacer()
-                    Text("在左侧选择一个历史会话，即可回放录音、查看双语字幕并一键导出")
+                    Text(vm.L("在左侧选择一个历史会话，即可回放录音、查看双语字幕并一键导出", "Select a session on the left to play back audio, view bilingual captions, and export"))
                         .font(.system(size: 13))
                         .foregroundColor(.white.opacity(0.5))
                         .frame(maxWidth: .infinity, alignment: .center)
@@ -3440,7 +3977,7 @@ struct ActiveEngineSummaryBanner: View {
                     Circle()
                         .fill(vm.isRunning ? Color.green : vm.engineAccentColor)
                         .frame(width: 8, height: 8)
-                    Text(vm.isRunning ? "运行中" : "当前启用方案")
+                    Text(vm.isRunning ? vm.L("运行中", "Running") : vm.L("当前启用方案", "Active Engine"))
                         .font(.system(size: 12, weight: .semibold))
                         .foregroundColor(.white.opacity(0.85))
                         .fixedSize()
@@ -3467,7 +4004,7 @@ struct ActiveEngineSummaryBanner: View {
                         HStack(spacing: 5) {
                             Image(systemName: "arrow.triangle.2.circlepath")
                                 .font(.system(size: 11, weight: .bold))
-                            Text("立即应用新配置")
+                            Text(vm.L("立即应用新配置", "Apply Changes"))
                                 .font(.system(size: 11.5, weight: .bold))
                                 .fixedSize()
                         }
@@ -3484,7 +4021,7 @@ struct ActiveEngineSummaryBanner: View {
                 Menu {
                     let readyItems = vm.allProviders.filter { $0.isReady }
                     let unreadyItems = vm.allProviders.filter { !$0.isReady }
-                    Section("已就绪 · 点击立即切换启用") {
+                    Section(vm.L("已就绪 · 点击立即切换启用", "Ready · Click to activate")) {
                         ForEach(readyItems) { item in
                             Button(item.id == vm.activeProviderId ? "✓ \(item.name)" : item.name) {
                                 vm.activateProvider(item.id)
@@ -3492,9 +4029,9 @@ struct ActiveEngineSummaryBanner: View {
                         }
                     }
                     if !unreadyItems.isEmpty {
-                        Section("尚未配置 · 点击先去填写") {
+                        Section(vm.L("尚未配置 · 点击先去填写", "Unconfigured · Click to set up")) {
                             ForEach(unreadyItems) { item in
-                                Button("\(item.name)（未配置 · 去填写）") {
+                                Button(vm.L("\(item.name)（未配置 · 去填写）", "\(item.name) (Setup required)")) {
                                     vm.editingProviderId = item.id
                                     vm.selectedSettingsSubTab = .engine
                                 }
@@ -3502,7 +4039,7 @@ struct ActiveEngineSummaryBanner: View {
                         }
                     }
                     Divider()
-                    Button("＋ 新增自定义模型接入...") {
+                    Button(vm.L("＋ 新增自定义模型接入...", "+ Add Custom Provider...")) {
                         vm.editingProviderId = "__add_custom__"
                         vm.selectedSettingsSubTab = .engine
                     }
@@ -3510,7 +4047,7 @@ struct ActiveEngineSummaryBanner: View {
                     HStack(spacing: 5) {
                         Image(systemName: "arrow.left.arrow.right")
                             .font(.system(size: 10.5, weight: .semibold))
-                        Text("切换启用方案")
+                        Text(vm.L("切换启用方案", "Switch Engine"))
                             .font(.system(size: 11.5, weight: .semibold))
                             .fixedSize()
                         Image(systemName: "chevron.down")
@@ -3531,18 +4068,18 @@ struct ActiveEngineSummaryBanner: View {
                 .buttonStyle(.plain)
                 .menuIndicator(.hidden)
                 .fixedSize()
-                .help("快速切换当前生效的推理引擎（仅切换已就绪的方案）")
+                .help(vm.L("快速切换当前生效的推理引擎（仅切换已就绪的方案）", "Quickly switch active inference engine"))
             }
 
             HStack(spacing: 10) {
                 engineSlotCard(
-                    role: "语音识别 (ASR)",
+                    role: vm.L("语音识别 (ASR)", "Speech Recognition (ASR)"),
                     modelName: vm.activeAsrShortName,
                     isOnline: vm.isAsrOnline,
                     providerTag: vm.activeProviderTagLabel
                 )
                 engineSlotCard(
-                    role: "实时翻译与回溯 (MT)",
+                    role: vm.L("实时翻译与回溯 (MT)", "Translation & Lookback (MT)"),
                     modelName: vm.activeMtShortName,
                     isOnline: vm.isMtOnline,
                     providerTag: vm.activeProviderTagLabel
@@ -3566,7 +4103,7 @@ struct ActiveEngineSummaryBanner: View {
                     .font(.system(size: 10.5))
                     .foregroundColor(.white.opacity(0.55))
                 Spacer()
-                Text(isOnline ? providerTag : "线下本地")
+                Text(isOnline ? providerTag : vm.L("线下本地", "Local"))
                     .font(.system(size: 9.5, weight: .bold))
                     .foregroundColor(tagTint)
                     .padding(.horizontal, 6)
@@ -3595,11 +4132,11 @@ struct LocalModelsSettingsSection: View {
         VStack(alignment: .leading, spacing: 14) {
             VStack(alignment: .leading, spacing: 12) {
                 HStack {
-                    Text("本地语音识别 (ASR) 模型")
+                    Text(vm.L("本地语音识别 (ASR) 模型", "Local Speech Recognition (ASR) Models"))
                         .font(.system(size: 13.5, weight: .semibold))
                         .foregroundColor(.white)
                     Spacer()
-                    Text("单击卡片即选")
+                    Text(vm.L("单击卡片即选", "Click card to select"))
                         .font(.system(size: 10.5))
                         .foregroundColor(.white.opacity(0.45))
                 }
@@ -3611,29 +4148,32 @@ struct LocalModelsSettingsSection: View {
                 HStack(spacing: 10) {
                     AsrChoiceCard(
                         title: "Whisper Small",
-                        subtitle: "英文 Metal + 中文 ITN 数字增强 · 极速实时",
+                        subtitle: vm.L("英文 Metal + 中文 ITN 数字增强 · 极速实时", "English Metal + Chinese ITN · Fast realtime"),
                         size: whisperSmall.sizeText,
                         ready: whisperSmall.exists,
                         selected: vm.selectedAsrEngine == "whisper_small",
                         recommended: vm.hardware.recommendedAsr == "whisper_small",
+                        isEn: vm.isEnglish,
                         onSelect: { vm.selectedAsrEngine = "whisper_small" }
                     )
                     AsrChoiceCard(
                         title: "Whisper Turbo",
-                        subtitle: "99 语种高精度 · 英文复杂口音首选",
+                        subtitle: vm.L("99 语种高精度 · 英文复杂口音首选", "99-language high accuracy · Tough accents"),
                         size: whisperTurbo.sizeText,
                         ready: whisperTurbo.exists,
                         selected: vm.selectedAsrEngine == "whisper_turbo",
                         recommended: vm.hardware.recommendedAsr == "whisper_turbo",
+                        isEn: vm.isEnglish,
                         onSelect: { vm.selectedAsrEngine = "whisper_turbo" }
                     )
                     AsrChoiceCard(
                         title: "SenseVoice-Small",
-                        subtitle: "全语种 CPU 极速 ~50ms · 超低功耗",
+                        subtitle: vm.L("全语种 CPU 极速 ~50ms · 超低功耗", "Ultra-fast ~50ms CPU · Low power"),
                         size: sv.sizeText,
                         ready: sv.exists,
                         selected: vm.selectedAsrEngine == "sensevoice",
                         recommended: vm.hardware.recommendedAsr == "sensevoice",
+                        isEn: vm.isEnglish,
                         onSelect: { vm.selectedAsrEngine = "sensevoice" }
                     )
                 }
@@ -3641,11 +4181,11 @@ struct LocalModelsSettingsSection: View {
                 Divider().background(Color.white.opacity(0.08))
 
                 HStack {
-                    Text("本地翻译 (MT) 模型")
+                    Text(vm.L("本地翻译 (MT) 模型", "Local Translation (MT) Models"))
                         .font(.system(size: 13.5, weight: .semibold))
                         .foregroundColor(.white)
                     Spacer()
-                    Text("单击整行即选")
+                    Text(vm.L("单击整行即选", "Click row to select"))
                         .font(.system(size: 10.5))
                         .foregroundColor(.white.opacity(0.45))
                 }
@@ -3653,12 +4193,13 @@ struct LocalModelsSettingsSection: View {
                 ForEach(MtModelOption.catalog) { opt in
                     let status = vm.modelFileSizeLabel("translator/\(opt.id)")
                     let isSelected = vm.activeMtModelFilename == opt.id
+                    let optTitle = opt.title(isEn: vm.isEnglish)
                     Button(action: {
                         if status.exists {
                             vm.selectedMtModelFile = opt.id
                             vm.statusMessage = vm.isRunning
-                                ? "已切换本地翻译模型为 \(opt.title)（点击顶部「立即应用新配置」生效）"
-                                : "已切换本地翻译模型为 \(opt.title)"
+                                ? vm.L("已切换本地翻译模型为 \(optTitle)（点击顶部「立即应用新配置」生效）", "Selected local MT model \(optTitle) (click \"Apply Changes\" above)")
+                                : vm.L("已切换本地翻译模型为 \(optTitle)", "Selected local MT model \(optTitle)")
                         } else if vm.isDownloadingModel == nil {
                             vm.downloadMtModel(opt)
                         }
@@ -3668,12 +4209,12 @@ struct LocalModelsSettingsSection: View {
                                 .foregroundColor(isSelected ? .cyan : (status.exists ? .white.opacity(0.5) : .amberFallback))
                             VStack(alignment: .leading, spacing: 2) {
                                 HStack(spacing: 6) {
-                                    Text(opt.title)
+                                    Text(optTitle)
                                         .font(.system(size: 13, weight: .medium))
                                         .foregroundColor(.white)
                                         .lineLimit(1)
                                     if vm.hardware.recommendedMtFile == opt.id {
-                                        Text("推荐")
+                                        Text(vm.L("推荐", "Pick"))
                                             .font(.system(size: 9, weight: .bold))
                                             .foregroundColor(.mint)
                                             .padding(.horizontal, 5)
@@ -3683,7 +4224,7 @@ struct LocalModelsSettingsSection: View {
                                             .fixedSize()
                                     }
                                 }
-                                Text(opt.desc)
+                                Text(opt.desc(isEn: vm.isEnglish))
                                     .font(.system(size: 11))
                                     .foregroundColor(.white.opacity(0.55))
                                     .lineLimit(1)
@@ -3694,7 +4235,9 @@ struct LocalModelsSettingsSection: View {
                                     .font(.system(size: 11, design: .monospaced))
                                     .foregroundColor(.green)
                                     .fixedSize()
-                                Text(isSelected ? (vm.isMtOnline ? "已选定" : "使用中") : "选用")
+                                Text(isSelected
+                                     ? (vm.isMtOnline ? vm.L("已选定", "Selected") : vm.L("使用中", "Active"))
+                                     : vm.L("选用", "Use"))
                                     .font(.system(size: 11, weight: .semibold))
                                     .foregroundColor(isSelected ? .cyan : .white.opacity(0.75))
                                     .padding(.horizontal, 9)
@@ -3707,7 +4250,7 @@ struct LocalModelsSettingsSection: View {
                                     .font(.system(size: 11, design: .monospaced))
                                     .foregroundColor(.white.opacity(0.45))
                                     .fixedSize()
-                                Text(vm.isDownloadingModel == opt.id ? "下载中..." : "下载")
+                                Text(vm.isDownloadingModel == opt.id ? vm.L("下载中...", "Downloading...") : vm.L("下载", "Download"))
                                     .font(.system(size: 11, weight: .semibold))
                                     .foregroundColor(.amberFallback)
                                     .padding(.horizontal, 9)
@@ -3737,17 +4280,20 @@ struct LocalModelsSettingsSection: View {
             HStack(spacing: 10) {
                 Image(systemName: "cpu.fill").foregroundColor(.cyan)
                 VStack(alignment: .leading, spacing: 2) {
-                    Text("本机硬件：\(vm.hardware.chipName) · \(vm.hardware.ramGB) GB · \(vm.hardware.gpuName)")
+                    Text(vm.L(
+                        "本机硬件：\(vm.hardware.chipName) · \(vm.hardware.ramGB) GB · \(vm.hardware.gpuLabel(isEn: false))",
+                        "Hardware: \(vm.hardware.chipName) · \(vm.hardware.ramGB) GB · \(vm.hardware.gpuLabel(isEn: true))"
+                    ))
                         .font(.system(size: 12, weight: .semibold))
                         .foregroundColor(.white)
-                    Text(vm.hardware.recommendationReason)
+                    Text(vm.hardware.recommendationReason(isEn: vm.isEnglish))
                         .font(.system(size: 11))
                         .foregroundColor(.white.opacity(0.62))
                         .lineLimit(2)
                 }
                 Spacer()
                 Button(action: { vm.applyRecommendedPreset() }) {
-                    Label("应用推荐", systemImage: "wand.and.stars")
+                    Label(vm.L("应用推荐", "Auto Pick"), systemImage: "wand.and.stars")
                         .font(.system(size: 11.5, weight: .semibold))
                         .fixedSize()
                 }
@@ -3778,7 +4324,7 @@ struct SettingsTab: View {
                             HStack(spacing: 6) {
                                 Image(systemName: sub.icon)
                                     .font(.system(size: 11.5))
-                                Text(sub.rawValue)
+                                Text(sub.title(isEn: vm.isEnglish))
                                     .font(.system(size: 12.5, weight: active ? .semibold : .medium))
                                     .lineLimit(1)
                                     .fixedSize()
@@ -3819,7 +4365,7 @@ struct SettingsTab: View {
                                 HStack(spacing: 8) {
                                     Image(systemName: "desktopcomputer")
                                         .foregroundColor(.white.opacity(0.6))
-                                    Text("本机离线 / 兜底模型配置（关闭云端 ASR 或断网回退时使用）")
+                                    Text(vm.L("本机离线 / 兜底模型配置（关闭云端 ASR 或断网回退时使用）", "Local / Fallback Models (used when cloud ASR is off or offline)"))
                                         .font(.system(size: 12.5, weight: .medium))
                                         .foregroundColor(.white.opacity(0.78))
                                 }
@@ -3832,6 +4378,7 @@ struct SettingsTab: View {
                     case .hotwords:
                         hotwordsCard
                     case .overlay:
+                        interfaceLanguageCard
                         overlayAppearanceCard
                         vadTuningCard
                         diagnosticLogCard
@@ -3842,13 +4389,44 @@ struct SettingsTab: View {
         }
     }
 
+    private var interfaceLanguageCard: some View {
+        HStack(spacing: 12) {
+            Image(systemName: "globe")
+                .font(.system(size: 16))
+                .foregroundColor(.cyan)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(vm.L("界面语言 / Interface Language", "Interface Language / 界面语言"))
+                    .font(.system(size: 13.5, weight: .semibold))
+                    .foregroundColor(.white)
+                Text(vm.L("切换应用界面、悬浮窗工具栏与菜单栏语言（实时生效，无需重启）", "Switch app UI, floating overlay, and menu bar language immediately without restarting."))
+                    .font(.system(size: 11))
+                    .foregroundColor(.white.opacity(0.58))
+            }
+            Spacer()
+            Picker("", selection: $vm.appLanguage) {
+                ForEach(AppUILanguage.allCases) { lang in
+                    Text(lang.displayName).tag(lang)
+                }
+            }
+            .labelsHidden()
+            .pickerStyle(.segmented)
+            .frame(width: 185)
+        }
+        .padding(14)
+        .background(Color.white.opacity(0.05))
+        .cornerRadius(12)
+    }
+
     private var hotwordsCard: some View {
         VStack(alignment: .leading, spacing: 12) {
             VStack(alignment: .leading, spacing: 4) {
-                Text("预置专业热词与直播梗词库")
+                Text(vm.L("预置专业热词与直播梗词库", "Built-in Hotwords & Glossaries"))
                     .font(.system(size: 14, weight: .semibold))
                     .foregroundColor(.white)
-                Text("标有「识别+梗翻 / 术语 / 地名」的词库除提升语音识别外，还会在句中命中时自动注入地道译法（如 Chat→水友们、LiDAR→激光雷达、Aomori→青森），普通句子零额外耗时。")
+                Text(vm.L(
+                    "标有「识别+梗翻 / 术语 / 地名」的词库除提升语音识别外，还会在句中命中时自动注入地道译法（如 Chat→水友们、LiDAR→激光雷达、Aomori→青森），普通句子零额外耗时。",
+                    "Packs tagged ASR + Slang / Terms / Places boost speech recognition and auto-inject idiomatic glossary mappings only when matched, with zero overhead on normal sentences."
+                ))
                     .font(.system(size: 11.5))
                     .foregroundColor(.white.opacity(0.6))
             }
@@ -3869,11 +4447,11 @@ struct SettingsTab: View {
                                 .padding(.top, 2)
                             VStack(alignment: .leading, spacing: 3) {
                                 HStack(spacing: 6) {
-                                    Text(item.title)
+                                    Text(item.title(isEn: vm.isEnglish))
                                         .font(.system(size: 13, weight: .semibold))
                                         .foregroundColor(.white)
                                         .lineLimit(1)
-                                    if let badge = item.badge {
+                                    if let badge = item.badge(isEn: vm.isEnglish) {
                                         Text(badge)
                                             .font(.system(size: 9.5, weight: .bold))
                                             .foregroundColor(.mint)
@@ -3884,7 +4462,7 @@ struct SettingsTab: View {
                                             .fixedSize()
                                     }
                                 }
-                                Text(item.sample)
+                                Text(item.sample(isEn: vm.isEnglish))
                                     .font(.system(size: 10.5))
                                     .foregroundColor(.white.opacity(0.58))
                                     .lineLimit(2)
@@ -3906,10 +4484,10 @@ struct SettingsTab: View {
             }
 
             VStack(alignment: .leading, spacing: 6) {
-                Text("自定义热词（用逗号分隔，自动保存，下次开始识别生效）：")
+                Text(vm.L("自定义热词（用逗号分隔，自动保存，下次开始识别生效）：", "Custom Hotwords (comma-separated, auto-saved, applied on next capture):"))
                     .font(.system(size: 12))
                     .foregroundColor(.white.opacity(0.75))
-                TextField("例如：Twitch, BabelFloat, 主播昵称, 专属梗...", text: $vm.customHotwords)
+                TextField(vm.L("例如：Twitch, BabelFloat, 主播昵称, 专属梗...", "e.g. Twitch, BabelFloat, StreamerName, CustomTerm..."), text: $vm.customHotwords)
                     .textFieldStyle(.roundedBorder)
             }
         }
@@ -3920,16 +4498,18 @@ struct SettingsTab: View {
 
     private var overlayAppearanceCard: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Text("悬浮窗外观与交互")
+            Text(vm.L("悬浮窗外观与交互", "Floating Overlay Appearance & Behavior"))
                 .font(.system(size: 14, weight: .semibold))
                 .foregroundColor(.white)
 
             HStack {
-                Text("字幕字号：\(Int(vm.fontSize)) pt").frame(width: 155, alignment: .leading)
+                Text(vm.L("字幕字号：\(Int(vm.fontSize)) pt", "Font size: \(Int(vm.fontSize)) pt"))
+                    .frame(width: 180, alignment: .leading)
                 Slider(value: $vm.fontSize, in: 12...24, step: 1)
             }
             HStack {
-                Text("始终显示上下文：\(vm.subtitleContextLines) 句").frame(width: 155, alignment: .leading)
+                Text(vm.L("始终显示上下文：\(vm.subtitleContextLines) 句", "Context lines: \(vm.subtitleContextLines)"))
+                    .frame(width: 180, alignment: .leading)
                 Slider(
                     value: Binding(
                         get: { Double(vm.subtitleContextLines) },
@@ -3938,22 +4518,26 @@ struct SettingsTab: View {
                     in: 1...6,
                     step: 1
                 )
-                Text(vm.subtitleContextLines == 2 ? "推荐" : "\(vm.subtitleContextLines) 句")
+                Text(vm.subtitleContextLines == 2 ? vm.L("推荐", "Pick") : vm.L("\(vm.subtitleContextLines) 句", "\(vm.subtitleContextLines)L"))
                     .font(.system(size: 11, weight: .semibold))
                     .foregroundColor(.cyan)
-                    .frame(width: 34, alignment: .trailing)
+                    .frame(width: 38, alignment: .trailing)
             }
-            Text("悬浮窗沉浸字幕将始终保留最近 \(vm.subtitleContextLines) 句对照，方便随时看上下文，不会因句子较长而被缩成 1 句；也可直接在悬浮窗顶栏「\(vm.subtitleContextLines)句 ⌄」随时调节。")
+            Text(vm.L(
+                "悬浮窗沉浸字幕将始终保留最近 \(vm.subtitleContextLines) 句对照，方便随时看上下文，不会因句子较长而被缩成 1 句；也可直接在悬浮窗顶栏「\(vm.subtitleContextLines)句 ⌄」随时调节。",
+                "Cinema overlay always keeps the latest \(vm.subtitleContextLines) bilingual sentence(s) visible for context. You can also adjust it from the floating bar."
+            ))
                 .font(.system(size: 11))
                 .foregroundColor(.white.opacity(0.55))
             HStack {
-                Text("卡片不透明度：\(Int(vm.overlayOpacity * 100))%").frame(width: 155, alignment: .leading)
+                Text(vm.L("卡片不透明度：\(Int(vm.overlayOpacity * 100))%", "Card opacity: \(Int(vm.overlayOpacity * 100))%"))
+                    .frame(width: 180, alignment: .leading)
                 Slider(value: $vm.overlayOpacity, in: 0.35...0.95)
             }
-            Toggle("沉浸式双语字幕模式（无框透明 · 仅保留文字阴影，鼠标移入自动浮现顶栏）", isOn: $vm.isImmersiveMode)
-            Toggle("显示双语原文（关闭则仅显示译文）", isOn: $vm.showOriginal)
-            Toggle("在主界面展示回溯修改前后对比", isOn: $vm.showRevisionDiff)
-            Toggle("鼠标穿透锁定（字幕区穿透防误触 · 右上角可随时解锁或按住 Option ⌥ 临时操作）", isOn: Binding(
+            Toggle(vm.L("沉浸式双语字幕模式（无框透明 · 仅保留文字阴影，鼠标移入自动浮现顶栏）", "Immersive cinema mode (borderless transparent text with soft shadows; toolbar appears on hover)"), isOn: $vm.isImmersiveMode)
+            Toggle(vm.L("显示双语原文（关闭则仅显示译文）", "Show original text (turn off for translation only)"), isOn: $vm.showOriginal)
+            Toggle(vm.L("在主界面展示回溯修改前后对比", "Show revision before/after diff in main window"), isOn: $vm.showRevisionDiff)
+            Toggle(vm.L("鼠标穿透锁定（字幕区穿透防误触 · 右上角可随时解锁或按住 Option ⌥ 临时操作）", "Click-through lock (clicks pass through captions; unlock at top-right or hold Option ⌥)"), isOn: Binding(
                 get: { vm.isClickThrough },
                 set: { vm.setClickThrough($0) }
             ))
@@ -3966,17 +4550,19 @@ struct SettingsTab: View {
 
     private var vadTuningCard: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Text("断句与实时性调节")
+            Text(vm.L("断句与实时性调节", "Segmentation & Latency Tuning"))
                 .font(.system(size: 14, weight: .semibold))
                 .foregroundColor(.white)
 
-            Toggle("外放回声消除（AEC，防止系统外放被麦克风重复录入）", isOn: $vm.enableAec)
+            Toggle(vm.L("外放回声消除（AEC，防止系统外放被麦克风重复录入）", "Acoustic Echo Cancellation (AEC — prevents speaker bleed into mic)"), isOn: $vm.enableAec)
             HStack {
-                Text("停顿断句阈值：\(Int(vm.endpointSilenceMs)) ms").frame(width: 175, alignment: .leading)
+                Text(vm.L("停顿断句阈值：\(Int(vm.endpointSilenceMs)) ms", "Pause split: \(Int(vm.endpointSilenceMs)) ms"))
+                    .frame(width: 180, alignment: .leading)
                 Slider(value: $vm.endpointSilenceMs, in: 250...1200, step: 50)
             }
             HStack {
-                Text("单句最长切分：\(String(format: "%.1f", vm.maxSegmentMs / 1000)) 秒").frame(width: 175, alignment: .leading)
+                Text(vm.L("单句最长切分：\(String(format: "%.1f", vm.maxSegmentMs / 1000)) 秒", "Max segment: \(String(format: "%.1f", vm.maxSegmentMs / 1000)) s"))
+                    .frame(width: 180, alignment: .leading)
                 Slider(value: $vm.maxSegmentMs, in: 3000...10000, step: 500)
             }
         }
@@ -3991,17 +4577,17 @@ struct SettingsTab: View {
             HStack(spacing: 8) {
                 Image(systemName: "doc.text.magnifyingglass")
                     .foregroundColor(.cyan)
-                Text("性能与诊断日志（自动记录 VAD / ASR / 翻译耗时与错误）")
+                Text(vm.L("性能与诊断日志（自动记录 VAD / ASR / 翻译耗时与错误）", "Performance & Diagnostic Log (VAD / ASR / MT timing & errors)"))
                     .font(.system(size: 13.5, weight: .semibold))
                     .foregroundColor(.white)
                 Spacer()
-                Button("打开日志") { vm.openDiagnosticLog() }
+                Button(vm.L("打开日志", "Open Log")) { vm.openDiagnosticLog() }
                     .buttonStyle(.borderedProminent)
                     .font(.system(size: 11.5, weight: .semibold))
-                Button("定位目录") { vm.revealDiagnosticLogFolder() }
+                Button(vm.L("定位目录", "Reveal")) { vm.revealDiagnosticLogFolder() }
                     .buttonStyle(.bordered)
                     .font(.system(size: 11.5))
-                Button("清空") { vm.clearDiagnosticLog() }
+                Button(vm.L("清空", "Clear")) { vm.clearDiagnosticLog() }
                     .buttonStyle(.bordered)
                     .font(.system(size: 11.5))
             }
@@ -4021,6 +4607,7 @@ struct SiliconFlowPresetButton: View {
     let preset: SiliconFlowModelPreset
     let selected: Bool
     var accent: Color = .mint
+    var isEn: Bool = false
     let onSelect: () -> Void
 
     var body: some View {
@@ -4029,13 +4616,13 @@ struct SiliconFlowPresetButton: View {
                 HStack(spacing: 6) {
                     Image(systemName: selected ? "checkmark.circle.fill" : "circle")
                         .foregroundColor(selected ? accent : .white.opacity(0.4))
-                    Text(preset.title)
+                    Text(preset.title(isEn: isEn))
                         .font(.system(size: 12.5, weight: .semibold))
                         .foregroundColor(.white)
                         .lineLimit(1)
                         .layoutPriority(1)
                     Spacer(minLength: 4)
-                    Text(preset.badge)
+                    Text(preset.badge(isEn: isEn))
                         .font(.system(size: 9.5, weight: .bold))
                         .foregroundColor(accent)
                         .padding(.horizontal, 6)
@@ -4044,7 +4631,7 @@ struct SiliconFlowPresetButton: View {
                         .cornerRadius(4)
                         .fixedSize()
                 }
-                Text(preset.desc)
+                Text(preset.desc(isEn: isEn))
                     .font(.system(size: 10.5))
                     .foregroundColor(.white.opacity(0.6))
                     .lineLimit(2)
@@ -4109,11 +4696,11 @@ struct ProviderConfigManagerCard: View {
         HStack(spacing: 8) {
             Image(systemName: "square.stack.3d.up.fill")
                 .foregroundColor(panelAccent)
-            Text("模型与 API 服务商配置")
+            Text(vm.L("模型与 API 服务商配置", "Model & API Provider Config"))
                 .font(.system(size: 14, weight: .semibold))
                 .foregroundColor(.white)
                 .fixedSize()
-            Text("单击仅切换下方配置面板，不影响上方运行方案")
+            Text(vm.L("单击仅切换下方配置面板，不影响上方运行方案", "Click to edit below without changing active engine"))
                 .font(.system(size: 11))
                 .foregroundColor(.white.opacity(0.55))
                 .lineLimit(1)
@@ -4126,7 +4713,7 @@ struct ProviderConfigManagerCard: View {
                 HStack(spacing: 4) {
                     Image(systemName: adding ? "xmark" : "plus")
                         .font(.system(size: 10.5, weight: .bold))
-                    Text(adding ? "取消新增" : "自定义接入")
+                    Text(adding ? vm.L("取消新增", "Cancel") : vm.L("自定义接入", "Add Custom"))
                         .font(.system(size: 11.5, weight: .semibold))
                         .fixedSize()
                 }
@@ -4142,7 +4729,7 @@ struct ProviderConfigManagerCard: View {
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .help("接入 DeepSeek、OpenAI / 中转站、阿里云百炼、OpenRouter、本地 Ollama 等兼容接口")
+            .help(vm.L("接入 DeepSeek、OpenAI / 中转站、阿里云百炼、OpenRouter、本地 Ollama 等兼容接口", "Connect DeepSeek, OpenAI, DashScope, OpenRouter, local Ollama, etc."))
         }
     }
 
@@ -4170,7 +4757,7 @@ struct ProviderConfigManagerCard: View {
                                 .lineLimit(1)
                             Spacer(minLength: 4)
                             if isActive {
-                                Text("使用中")
+                                Text(vm.L("使用中", "Active"))
                                     .font(.system(size: 9, weight: .bold))
                                     .foregroundColor(.green)
                                     .padding(.horizontal, 5)
@@ -4179,7 +4766,7 @@ struct ProviderConfigManagerCard: View {
                                     .cornerRadius(4)
                                     .fixedSize()
                             } else if !item.isReady {
-                                Text("未配置")
+                                Text(vm.L("未配置", "Setup"))
                                     .font(.system(size: 9, weight: .semibold))
                                     .foregroundColor(.orange)
                                     .padding(.horizontal, 5)
@@ -4188,7 +4775,7 @@ struct ProviderConfigManagerCard: View {
                                     .cornerRadius(4)
                                     .fixedSize()
                             } else {
-                                Text("已就绪")
+                                Text(vm.L("已就绪", "Ready"))
                                     .font(.system(size: 9, weight: .medium))
                                     .foregroundColor(.white.opacity(0.6))
                                     .padding(.horizontal, 5)
@@ -4225,16 +4812,16 @@ struct ProviderConfigManagerCard: View {
     private func editedProviderActionBar(item: ProviderListItem) -> some View {
         let isActive = vm.activeProviderId == item.id
         let roleTag: String = {
-            if item.id == "local" { return "纯离线本地" }
-            if item.isCustom { return item.isOnline ? "自定义 OpenAI 兼容" : "自定义本地服务" }
-            return "内置云端 API"
+            if item.id == "local" { return vm.L("纯离线本地", "Offline Local") }
+            if item.isCustom { return item.isOnline ? vm.L("自定义 OpenAI 兼容", "Custom OpenAI API") : vm.L("自定义本地服务", "Self-Hosted Local") }
+            return vm.L("内置云端 API", "Built-in Cloud API")
         }()
 
         return HStack(spacing: 10) {
             Image(systemName: item.icon)
                 .font(.system(size: 13))
                 .foregroundColor(item.tint)
-            Text("正在配置：\(item.name)")
+            Text(vm.L("正在配置：\(item.name)", "Configuring: \(item.name)"))
                 .font(.system(size: 13.5, weight: .bold))
                 .foregroundColor(.white)
                 .lineLimit(1)
@@ -4253,7 +4840,7 @@ struct ProviderConfigManagerCard: View {
                 HStack(spacing: 4) {
                     Image(systemName: "checkmark.circle.fill")
                         .font(.system(size: 11.5))
-                    Text("当前使用中")
+                    Text(vm.L("当前使用中", "Active Now"))
                         .font(.system(size: 11.5, weight: .bold))
                         .fixedSize()
                 }
@@ -4267,7 +4854,7 @@ struct ProviderConfigManagerCard: View {
                     HStack(spacing: 5) {
                         Image(systemName: "checkmark.circle.fill")
                             .font(.system(size: 11.5))
-                        Text("启用此方案")
+                        Text(vm.L("启用此方案", "Activate"))
                             .font(.system(size: 12, weight: .bold))
                             .fixedSize()
                     }
@@ -4283,7 +4870,7 @@ struct ProviderConfigManagerCard: View {
                 HStack(spacing: 5) {
                     Image(systemName: "info.circle.fill")
                         .font(.system(size: 11))
-                    Text(vm.providerNotReadyReason(item.id) ?? "完善下方配置后即可启用")
+                    Text(vm.providerNotReadyReason(item.id) ?? vm.L("完善下方配置后即可启用", "Complete setup below to activate"))
                         .font(.system(size: 11, weight: .medium))
                         .lineLimit(1)
                 }
@@ -4308,7 +4895,7 @@ struct BuiltInCloudProviderEditor: View {
     @State private var showCredentialsEditor = false
 
     private var isGroq: Bool { providerId == "groq" }
-    private var providerLabel: String { isGroq ? "Groq" : "硅基流动" }
+    private var providerLabel: String { isGroq ? "Groq" : vm.L("硅基流动", "SiliconFlow") }
     private var accent: Color { isGroq ? .orange : .mint }
     private var currentKey: String {
         (isGroq ? vm.groqApiKey : vm.siliconFlowApiKey).trimmingCharacters(in: .whitespacesAndNewlines)
@@ -4354,12 +4941,12 @@ struct BuiltInCloudProviderEditor: View {
     }
 
     private var compactCredentialsBar: some View {
-        let masked = currentKey.count > 8 ? "\(currentKey.prefix(4))••••\(currentKey.suffix(4))" : "已保存"
+        let masked = currentKey.count > 8 ? "\(currentKey.prefix(4))••••\(currentKey.suffix(4))" : vm.L("已保存", "Saved")
         return HStack(spacing: 8) {
             Image(systemName: "key.fill")
                 .font(.system(size: 11))
                 .foregroundColor(.green)
-            Text("\(providerLabel) API Key 已配置（\(masked)）")
+            Text(vm.L("\(providerLabel) API Key 已配置（\(masked)）", "\(providerLabel) API Key saved (\(masked))"))
                 .font(.system(size: 11.5, weight: .medium))
                 .foregroundColor(.white.opacity(0.85))
                 .lineLimit(1)
@@ -4372,7 +4959,7 @@ struct BuiltInCloudProviderEditor: View {
                         Image(systemName: "bolt.horizontal.circle.fill")
                             .font(.system(size: 11))
                     }
-                    Text(isTestingThis ? "测通中..." : "测试连接")
+                    Text(isTestingThis ? vm.L("测通中...", "Testing...") : vm.L("测试连接", "Test"))
                         .font(.system(size: 11, weight: .semibold))
                         .fixedSize()
                 }
@@ -4387,7 +4974,7 @@ struct BuiltInCloudProviderEditor: View {
             .disabled(vm.isTestingCloud)
 
             Button(action: { showCredentialsEditor = true }) {
-                Text("修改 Key / 地址")
+                Text(vm.L("修改 Key / 地址", "Edit Key / URL"))
                     .font(.system(size: 11, weight: .medium))
                     .foregroundColor(.white.opacity(0.82))
                     .padding(.horizontal, 8)
@@ -4406,15 +4993,17 @@ struct BuiltInCloudProviderEditor: View {
     }
 
     private var credentialsSection: some View {
-        let placeholder = isGroq ? "粘贴你的 Groq API Key（gsk_...）" : "粘贴你的硅基流动 API Key（sk-...）"
+        let placeholder = isGroq
+            ? vm.L("粘贴你的 Groq API Key（gsk_...）", "Paste your Groq API Key (gsk_...)")
+            : vm.L("粘贴你的硅基流动 API Key（sk-...）", "Paste your SiliconFlow API Key (sk-...)")
         let keyUrl = isGroq ? "https://console.groq.com/keys" : "https://cloud.siliconflow.cn/account/ak"
         let defaultUrl = isGroq ? "https://api.groq.com/openai/v1" : "https://api.siliconflow.cn/v1"
         return VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 8) {
-                Text("API Key：")
+                Text(vm.L("API Key：", "API Key:"))
                     .font(.system(size: 12, weight: .medium))
                     .foregroundColor(.white.opacity(0.85))
-                    .frame(width: 72, alignment: .leading)
+                    .frame(width: 78, alignment: .leading)
                 if revealApiKey {
                     TextField(placeholder, text: apiKeyBinding)
                         .textFieldStyle(.roundedBorder)
@@ -4428,9 +5017,9 @@ struct BuiltInCloudProviderEditor: View {
                     Image(systemName: revealApiKey ? "eye.slash" : "eye")
                         .font(.system(size: 12))
                 }
-                .help(revealApiKey ? "隐藏 API Key" : "显示 API Key")
+                .help(revealApiKey ? vm.L("隐藏 API Key", "Hide API Key") : vm.L("显示 API Key", "Show API Key"))
 
-                Button("获取免费 Key ↗") {
+                Button(vm.L("获取免费 Key ↗", "Get Free Key ↗")) {
                     if let url = URL(string: keyUrl) {
                         NSWorkspace.shared.open(url)
                     }
@@ -4440,19 +5029,19 @@ struct BuiltInCloudProviderEditor: View {
             }
 
             HStack(spacing: 8) {
-                Text("Base URL：")
+                Text(vm.L("Base URL：", "Base URL:"))
                     .font(.system(size: 12, weight: .medium))
                     .foregroundColor(.white.opacity(0.85))
-                    .frame(width: 72, alignment: .leading)
+                    .frame(width: 78, alignment: .leading)
                 TextField(defaultUrl, text: baseUrlBinding)
                     .textFieldStyle(.roundedBorder)
                     .font(.system(size: 12, design: .monospaced))
-                Button("重置默认") {
+                Button(vm.L("重置默认", "Reset")) {
                     baseUrlBinding.wrappedValue = defaultUrl
                 }
                 .font(.system(size: 11))
                 if hasSavedKey {
-                    Button("收起") {
+                    Button(vm.L("收起", "Collapse")) {
                         showCredentialsEditor = false
                     }
                     .font(.system(size: 11))
@@ -4466,11 +5055,11 @@ struct BuiltInCloudProviderEditor: View {
         let placeholder = isGroq ? "whisper-large-v3-turbo" : "FunAudioLLM/SenseVoiceSmall"
         return VStack(alignment: .leading, spacing: 8) {
             HStack {
-                Toggle("使用 \(providerLabel) 语音识别（ASR）", isOn: useAsrBinding)
+                Toggle(vm.L("使用 \(providerLabel) 语音识别（ASR）", "Use \(providerLabel) Speech Recognition (ASR)"), isOn: useAsrBinding)
                     .font(.system(size: 12.5, weight: .semibold))
                     .foregroundColor(.white)
                 Spacer()
-                Text(isGroq ? "支持热词 + 跨句上下文 + 语种检测" : "POST /audio/transcriptions")
+                Text(isGroq ? vm.L("支持热词 + 跨句上下文 + 语种检测", "Hotwords + cross-sentence prompt + lang ID") : "POST /audio/transcriptions")
                     .font(.system(size: 10, design: .monospaced))
                     .foregroundColor(.white.opacity(0.45))
             }
@@ -4481,12 +5070,13 @@ struct BuiltInCloudProviderEditor: View {
                             preset: preset,
                             selected: asrModelBinding.wrappedValue == preset.id,
                             accent: accent,
+                            isEn: vm.isEnglish,
                             onSelect: { asrModelBinding.wrappedValue = preset.id }
                         )
                     }
                 }
                 HStack(spacing: 8) {
-                    Text("ASR 模型 ID：")
+                    Text(vm.L("ASR 模型 ID：", "ASR Model ID:"))
                         .font(.system(size: 11))
                         .foregroundColor(.white.opacity(0.65))
                     TextField(placeholder, text: asrModelBinding)
@@ -4494,7 +5084,10 @@ struct BuiltInCloudProviderEditor: View {
                         .font(.system(size: 11, design: .monospaced))
                 }
             } else {
-                Text("已关闭云端识别：启用此方案时将自动搭配本机「\(vm.localAsrShortName)」进行离线语音识别。")
+                Text(vm.L(
+                    "推荐保持关闭：自动搭配本机「\(vm.localAsrShortName)」Metal 离线识别 + \(providerLabel) 云端翻译（英/日文准确度远高于云端 SenseVoiceSmall，且零超时）。",
+                    "Recommended off on Mac: pairs local \"\(vm.localAsrShortName)\" Metal ASR with \(providerLabel) cloud MT (far higher EN/JA accuracy and zero timeouts)."
+                ))
                     .font(.system(size: 11))
                     .foregroundColor(.cyan.opacity(0.85))
             }
@@ -4503,14 +5096,16 @@ struct BuiltInCloudProviderEditor: View {
 
     private var mtSection: some View {
         let presets = isGroq ? SiliconFlowModelPreset.groqMtPresets : SiliconFlowModelPreset.mtPresets
-        let placeholder = isGroq ? "qwen/qwen3-32b 或 llama-3.3-70b-versatile" : "tencent/Hunyuan-MT-7B 或其他硅基流动模型 ID"
+        let placeholder = isGroq
+            ? vm.L("qwen/qwen3-32b 或 llama-3.3-70b-versatile", "qwen/qwen3-32b or llama-3.3-70b-versatile")
+            : vm.L("Qwen/Qwen2.5-7B-Instruct 或其他硅基流动模型 ID", "Qwen/Qwen2.5-7B-Instruct or other SiliconFlow model ID")
         return VStack(alignment: .leading, spacing: 8) {
             HStack {
-                Toggle("使用 \(providerLabel) 翻译与上下文语义回溯（MT）", isOn: useMtBinding)
+                Toggle(vm.L("使用 \(providerLabel) 翻译与上下文语义回溯（MT）", "Use \(providerLabel) Translation & Lookback (MT)"), isOn: useMtBinding)
                     .font(.system(size: 12.5, weight: .semibold))
                     .foregroundColor(.white)
                 Spacer()
-                Text("POST /chat/completions (SSE流式)")
+                Text(vm.L("POST /chat/completions (SSE流式)", "POST /chat/completions (SSE Stream)"))
                     .font(.system(size: 10, design: .monospaced))
                     .foregroundColor(.white.opacity(0.45))
             }
@@ -4521,12 +5116,13 @@ struct BuiltInCloudProviderEditor: View {
                             preset: preset,
                             selected: mtModelBinding.wrappedValue == preset.id,
                             accent: accent,
+                            isEn: vm.isEnglish,
                             onSelect: { mtModelBinding.wrappedValue = preset.id }
                         )
                     }
                 }
                 HStack(spacing: 8) {
-                    Text("翻译模型 ID（支持自定义）：")
+                    Text(vm.L("翻译模型 ID（支持自定义）：", "MT Model ID (customizable):"))
                         .font(.system(size: 11))
                         .foregroundColor(.white.opacity(0.65))
                     TextField(placeholder, text: mtModelBinding)
@@ -4540,7 +5136,7 @@ struct BuiltInCloudProviderEditor: View {
     private var footerSection: some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 12) {
-                Toggle("云端限流或断网时自动无缝回退本地模型", isOn: $vm.cloudFallbackToLocal)
+                Toggle(vm.L("云端限流或断网时自动无缝回退本地模型", "Auto-fallback to local models on rate limit or disconnect"), isOn: $vm.cloudFallbackToLocal)
                     .font(.system(size: 12))
                     .foregroundColor(.white.opacity(0.85))
                 Spacer()
@@ -4551,7 +5147,7 @@ struct BuiltInCloudProviderEditor: View {
                         } else {
                             Image(systemName: "bolt.horizontal.circle.fill")
                         }
-                        Text(isTestingThis ? "测通中..." : "测试 \(providerLabel) 连接")
+                        Text(isTestingThis ? vm.L("测通中...", "Testing...") : vm.L("测试 \(providerLabel) 连接", "Test \(providerLabel)"))
                             .font(.system(size: 12, weight: .semibold))
                     }
                 }
@@ -4582,10 +5178,13 @@ struct AddCustomProviderPickerView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             VStack(alignment: .leading, spacing: 4) {
-                Text("新增自定义 OpenAI 兼容模型接入")
+                Text(vm.L("新增自定义 OpenAI 兼容模型接入", "Add Custom OpenAI-Compatible Provider"))
                     .font(.system(size: 14, weight: .bold))
                     .foregroundColor(.white)
-                Text("支持 DeepSeek、OpenAI / 各类中转站、阿里云百炼、OpenRouter 及本地 Ollama / LM Studio / vLLM 等标准 OpenAI 协议接口。添加与编辑期间不会影响当前运行方案。")
+                Text(vm.L(
+                    "支持 DeepSeek、OpenAI / 各类中转站、阿里云百炼、OpenRouter 及本地 Ollama / LM Studio / vLLM 等标准 OpenAI 协议接口。添加与编辑期间不会影响当前运行方案。",
+                    "Supports DeepSeek, OpenAI / proxies, DashScope, OpenRouter, and local Ollama / LM Studio / vLLM endpoints. Adding or editing does not interrupt your active engine."
+                ))
                     .font(.system(size: 11.5))
                     .foregroundColor(.white.opacity(0.65))
             }
@@ -4598,12 +5197,12 @@ struct AddCustomProviderPickerView: View {
                                 Image(systemName: tpl.id == "ollama" ? "server.rack" : "puzzlepiece.extension.fill")
                                     .font(.system(size: 12))
                                     .foregroundColor(.purple)
-                                Text(tpl.title)
+                                Text(tpl.title(isEn: vm.isEnglish))
                                     .font(.system(size: 13, weight: .bold))
                                     .foregroundColor(.white)
                                     .lineLimit(1)
                                 Spacer(minLength: 4)
-                                Text(tpl.useAsr ? "ASR + 翻译" : "翻译 + 本地识别")
+                                Text(tpl.useAsr ? vm.L("ASR + 翻译", "ASR + MT") : vm.L("翻译 + 本地识别", "MT + Local ASR"))
                                     .font(.system(size: 9.5, weight: .bold))
                                     .foregroundColor(tpl.useAsr ? .mint : .cyan)
                                     .padding(.horizontal, 6)
@@ -4612,11 +5211,11 @@ struct AddCustomProviderPickerView: View {
                                     .cornerRadius(4)
                                     .fixedSize()
                             }
-                            Text(tpl.subtitle)
+                            Text(tpl.subtitle(isEn: vm.isEnglish))
                                 .font(.system(size: 11))
                                 .foregroundColor(.white.opacity(0.65))
                                 .lineLimit(1)
-                            Text(tpl.baseUrl == "https://" ? "自定义 Base URL · 模型 ID" : tpl.baseUrl)
+                            Text(tpl.baseUrl == "https://" ? vm.L("自定义 Base URL · 模型 ID", "Custom Base URL · Model ID") : tpl.baseUrl)
                                 .font(.system(size: 10, design: .monospaced))
                                 .foregroundColor(.white.opacity(0.42))
                                 .lineLimit(1)
@@ -4668,25 +5267,25 @@ struct CustomProviderEditorView: View {
                 // Basic endpoint info
                 VStack(alignment: .leading, spacing: 8) {
                     HStack(spacing: 8) {
-                        Text("接入名称：")
+                        Text(vm.L("接入名称：", "Name:"))
                             .font(.system(size: 12, weight: .medium))
                             .foregroundColor(.white.opacity(0.85))
-                            .frame(width: 76, alignment: .leading)
-                        TextField("如 DeepSeek 官方 / 公司内网网关 / 本地 Ollama", text: fieldBinding(\.name, default: ""))
+                            .frame(width: 82, alignment: .leading)
+                        TextField(vm.L("如 DeepSeek 官方 / 公司内网网关 / 本地 Ollama", "e.g. DeepSeek API / Self-Hosted Gateway / Local Ollama"), text: fieldBinding(\.name, default: ""))
                             .textFieldStyle(.roundedBorder)
                             .font(.system(size: 12))
                     }
 
                     HStack(spacing: 8) {
-                        Text("Base URL：")
+                        Text(vm.L("Base URL：", "Base URL:"))
                             .font(.system(size: 12, weight: .medium))
                             .foregroundColor(.white.opacity(0.85))
-                            .frame(width: 76, alignment: .leading)
-                        TextField("https://api.deepseek.com/v1 或 http://localhost:11434/v1", text: fieldBinding(\.baseUrl, default: ""))
+                            .frame(width: 82, alignment: .leading)
+                        TextField(vm.L("https://api.deepseek.com/v1 或 http://localhost:11434/v1", "https://api.deepseek.com/v1 or http://localhost:11434/v1"), text: fieldBinding(\.baseUrl, default: ""))
                             .textFieldStyle(.roundedBorder)
                             .font(.system(size: 12, design: .monospaced))
                         if cfg.isLocalHostEndpoint {
-                            Text("本机地址 · 免 Key")
+                            Text(vm.L("本机地址 · 免 Key", "Localhost · No Key"))
                                 .font(.system(size: 10, weight: .bold))
                                 .foregroundColor(.cyan)
                                 .padding(.horizontal, 7)
@@ -4698,13 +5297,13 @@ struct CustomProviderEditorView: View {
                     }
 
                     HStack(spacing: 8) {
-                        Text("API Key：")
+                        Text(vm.L("API Key：", "API Key:"))
                             .font(.system(size: 12, weight: .medium))
                             .foregroundColor(.white.opacity(0.85))
-                            .frame(width: 76, alignment: .leading)
+                            .frame(width: 82, alignment: .leading)
                         let keyPlaceholder = cfg.isLocalHostEndpoint
-                            ? "本机服务可留空（如 Ollama / LM Studio）"
-                            : "粘贴该服务商的 API Key（sk-...）"
+                            ? vm.L("本机服务可留空（如 Ollama / LM Studio）", "Optional for localhost (e.g. Ollama / LM Studio)")
+                            : vm.L("粘贴该服务商的 API Key（sk-...）", "Paste provider API Key (sk-...)")
                         if revealApiKey {
                             TextField(keyPlaceholder, text: fieldBinding(\.apiKey, default: ""))
                                 .textFieldStyle(.roundedBorder)
@@ -4718,7 +5317,7 @@ struct CustomProviderEditorView: View {
                             Image(systemName: revealApiKey ? "eye.slash" : "eye")
                                 .font(.system(size: 12))
                         }
-                        .help(revealApiKey ? "隐藏 API Key" : "显示 API Key")
+                        .help(revealApiKey ? vm.L("隐藏 API Key", "Hide API Key") : vm.L("显示 API Key", "Show API Key"))
                     }
                 }
 
@@ -4727,7 +5326,7 @@ struct CustomProviderEditorView: View {
                 // Translation (MT) slot
                 VStack(alignment: .leading, spacing: 8) {
                     HStack {
-                        Toggle("使用此接口进行翻译与上下文语义回溯（MT）", isOn: fieldBinding(\.useMt, default: true))
+                        Toggle(vm.L("使用此接口进行翻译与上下文语义回溯（MT）", "Use this endpoint for Translation & Lookback (MT)"), isOn: fieldBinding(\.useMt, default: true))
                             .font(.system(size: 12.5, weight: .semibold))
                             .foregroundColor(.white)
                         Spacer()
@@ -4737,11 +5336,11 @@ struct CustomProviderEditorView: View {
                     }
                     if cfg.useMt {
                         HStack(spacing: 8) {
-                            Text("翻译模型 ID：")
+                            Text(vm.L("翻译模型 ID：", "MT Model ID:"))
                                 .font(.system(size: 11.5))
                                 .foregroundColor(.white.opacity(0.75))
-                                .frame(width: 82, alignment: .leading)
-                            TextField("如 deepseek-chat、gpt-4o-mini、qwen-turbo、qwen2.5:7b", text: fieldBinding(\.mtModel, default: ""))
+                                .frame(width: 90, alignment: .leading)
+                            TextField(vm.L("如 deepseek-chat、gpt-4o-mini、qwen-turbo、qwen2.5:7b", "e.g. deepseek-chat, gpt-4o-mini, qwen-turbo, qwen2.5:7b"), text: fieldBinding(\.mtModel, default: ""))
                                 .textFieldStyle(.roundedBorder)
                                 .font(.system(size: 12, design: .monospaced))
                         }
@@ -4753,7 +5352,7 @@ struct CustomProviderEditorView: View {
                 // Speech Recognition (ASR) slot
                 VStack(alignment: .leading, spacing: 8) {
                     HStack {
-                        Toggle("使用此接口进行语音识别（ASR，可选）", isOn: fieldBinding(\.useAsr, default: false))
+                        Toggle(vm.L("使用此接口进行语音识别（ASR，可选）", "Use this endpoint for Speech Recognition (ASR, optional)"), isOn: fieldBinding(\.useAsr, default: false))
                             .font(.system(size: 12.5, weight: .semibold))
                             .foregroundColor(.white)
                         Spacer()
@@ -4763,11 +5362,11 @@ struct CustomProviderEditorView: View {
                     }
                     if cfg.useAsr {
                         HStack(spacing: 8) {
-                            Text("ASR 模型 ID：")
+                            Text(vm.L("ASR 模型 ID：", "ASR Model ID:"))
                                 .font(.system(size: 11.5))
                                 .foregroundColor(.white.opacity(0.75))
-                                .frame(width: 82, alignment: .leading)
-                            TextField("如 whisper-1、whisper-large-v3-turbo", text: fieldBinding(\.asrModel, default: ""))
+                                .frame(width: 90, alignment: .leading)
+                            TextField(vm.L("如 whisper-1、whisper-large-v3-turbo", "e.g. whisper-1, whisper-large-v3-turbo"), text: fieldBinding(\.asrModel, default: ""))
                                 .textFieldStyle(.roundedBorder)
                                 .font(.system(size: 12, design: .monospaced))
                         }
@@ -4776,7 +5375,10 @@ struct CustomProviderEditorView: View {
                             Image(systemName: "desktopcomputer")
                                 .font(.system(size: 11))
                                 .foregroundColor(.cyan)
-                            Text("关闭云端识别时，将自动用本机「\(vm.localAsrShortName)」离线识别 + 此接口翻译（推荐 DeepSeek / Ollama / 百炼用户保持关闭）")
+                            Text(vm.L(
+                                "关闭云端识别时，将自动用本机「\(vm.localAsrShortName)」离线识别 + 此接口翻译（推荐 DeepSeek / Ollama / 百炼用户保持关闭）",
+                                "When off, pairs local \"\(vm.localAsrShortName)\" ASR with this MT endpoint (recommended for DeepSeek / Ollama / DashScope)."
+                            ))
                                 .font(.system(size: 11))
                                 .foregroundColor(.white.opacity(0.7))
                                 .fixedSize(horizontal: false, vertical: true)
@@ -4793,7 +5395,7 @@ struct CustomProviderEditorView: View {
                 // Footer actions
                 VStack(alignment: .leading, spacing: 8) {
                     HStack(spacing: 10) {
-                        Toggle("接口异常或断网时自动无缝回退本地模型", isOn: fieldBinding(\.fallbackToLocal, default: true))
+                        Toggle(vm.L("接口异常或断网时自动无缝回退本地模型", "Auto-fallback to local models on error or disconnect"), isOn: fieldBinding(\.fallbackToLocal, default: true))
                             .font(.system(size: 12))
                             .foregroundColor(.white.opacity(0.85))
                         Spacer()
@@ -4802,7 +5404,7 @@ struct CustomProviderEditorView: View {
                             HStack(spacing: 4) {
                                 Image(systemName: "trash")
                                     .font(.system(size: 11))
-                                Text("删除接入")
+                                Text(vm.L("删除接入", "Delete"))
                                     .font(.system(size: 11.5, weight: .medium))
                                     .fixedSize()
                             }
@@ -4822,7 +5424,7 @@ struct CustomProviderEditorView: View {
                                 } else {
                                     Image(systemName: "bolt.horizontal.circle.fill")
                                 }
-                                Text(isTestingThis ? "测通中..." : "测试连接")
+                                Text(isTestingThis ? vm.L("测通中...", "Testing...") : vm.L("测试连接", "Test"))
                                     .font(.system(size: 12, weight: .semibold))
                             }
                         }
@@ -4915,6 +5517,7 @@ struct SubtitleRowCard: View {
     let seg: LiveSubtitle
     let fontSize: CGFloat
     let showOriginal: Bool
+    var isEn: Bool = false
     var showRevisionDiff: Bool = true
     var isRevising: Bool = false
     var autoOpenEdit: Bool = false
@@ -4961,14 +5564,14 @@ struct SubtitleRowCard: View {
                                         .cornerRadius(4)
                                 }
                                 .buttonStyle(.plain)
-                                .help("跳转到该时间点回听录音")
+                                .help(isEn ? "Jump to this timestamp in audio" : "跳转到该时间点回听录音")
                             } else {
                                 Text(seg.formattedTime)
                                     .font(.system(size: 10, design: .monospaced))
                                     .foregroundColor(.white.opacity(0.4))
                                     .padding(.top, 2)
                             }
-                            Text(seg.sourceBadge)
+                            Text(seg.sourceBadge(isEn: isEn))
                                 .font(.system(size: 10, weight: .semibold))
                                 .foregroundColor(seg.source == "system" ? .cyan : .mint)
                                 .padding(.horizontal, 5)
@@ -4983,7 +5586,7 @@ struct SubtitleRowCard: View {
                                     HStack(spacing: 3) {
                                         Image(systemName: seg.isManualRevised ? "pencil.line" : "sparkles")
                                             .font(.system(size: 9))
-                                        Text(seg.revisionBadgeText)
+                                        Text(seg.revisionBadgeText(isEn: isEn))
                                             .font(.system(size: 9, weight: .semibold))
                                     }
                                     .foregroundColor(accentColor)
@@ -4993,13 +5596,13 @@ struct SubtitleRowCard: View {
                                     .cornerRadius(4)
                                 }
                                 .buttonStyle(.plain)
-                                .help("点击收起修改前后对比")
+                                .help(isEn ? "Click to toggle before/after diff" : "点击收起修改前后对比")
                             }
 
                             VStack(alignment: .leading, spacing: 2) {
                                 if effectiveShowDiff, seg.hasSourceRevision, let prevSrc = seg.prevSourceText {
                                     HStack(alignment: .top, spacing: 4) {
-                                        Text("原文前:")
+                                        Text(isEn ? "Orig before:" : "原文前:")
                                             .font(.system(size: 10, weight: .medium))
                                             .foregroundColor(accentColor.opacity(0.85))
                                         Text(prevSrc)
@@ -5023,7 +5626,7 @@ struct SubtitleRowCard: View {
                         VStack(alignment: .leading, spacing: 2) {
                             if effectiveShowDiff, seg.hasTranslationRevision, let prevTr = seg.prevTranslatedText {
                                 HStack(alignment: .top, spacing: 4) {
-                                    Text("译文前:")
+                                    Text(isEn ? "Trans before:" : "译文前:")
                                         .font(.system(size: 10, weight: .medium))
                                         .foregroundColor(accentColor.opacity(0.85))
                                     Text(prevTr)
@@ -5060,7 +5663,7 @@ struct SubtitleRowCard: View {
                         }
                         .buttonStyle(.plain)
                         .disabled(isRevising)
-                        .help("结合前后句（±2句）上下文重新语义精修此条译文")
+                        .help(isEn ? "Refine translation with ±2 surrounding sentences" : "结合前后句（±2句）上下文重新语义精修此条译文")
                     }
                     if onRevise != nil {
                         Button(action: {
@@ -5071,9 +5674,24 @@ struct SubtitleRowCard: View {
                                 .foregroundColor(isEditing ? .orange : .white.opacity(0.55))
                         }
                         .buttonStyle(.plain)
-                        .help("回溯修改原文或译文（支持改原文后自动重翻）")
+                        .help(isEn ? "Edit original or translation (with optional context re-translation)" : "回溯修改原文或译文（支持改原文后自动重翻）")
                     }
                     if let onCopy {
+                        if hasDistinctTranslation {
+                            Button(action: {
+                                onCopy(seg.translatedText)
+                            }) {
+                                Text(isEn ? "T" : "译")
+                                    .font(.system(size: 9.5, weight: .bold))
+                                    .foregroundColor(.cyan.opacity(0.85))
+                                    .padding(.horizontal, 4)
+                                    .padding(.vertical, 1)
+                                    .background(Color.cyan.opacity(0.14))
+                                    .cornerRadius(3.5)
+                            }
+                            .buttonStyle(.plain)
+                            .help(isEn ? "Copy translation only" : "仅复制本条译文")
+                        }
                         Button(action: {
                             let payload = hasDistinctTranslation
                                 ? "\(seg.sourceText)\n\(seg.translatedText)"
@@ -5085,7 +5703,7 @@ struct SubtitleRowCard: View {
                                 .foregroundColor(.white.opacity(0.45))
                         }
                         .buttonStyle(.plain)
-                        .help("复制本条字幕")
+                        .help(isEn ? "Copy bilingual subtitle" : "复制本条双语字幕")
                     }
                 }
                 .padding(.top, 2)
@@ -5095,23 +5713,23 @@ struct SubtitleRowCard: View {
             if isEditing, let onRevise {
                 VStack(alignment: .leading, spacing: 8) {
                     VStack(alignment: .leading, spacing: 3) {
-                        Text("修改原文（识别内容）")
+                        Text(isEn ? "Edit Original (Recognized Text)" : "修改原文（识别内容）")
                             .font(.system(size: 10, weight: .semibold))
                             .foregroundColor(.cyan.opacity(0.9))
-                        TextField("输入修正后的原文...", text: $draftSource)
+                        TextField(isEn ? "Enter corrected original text..." : "输入修正后的原文...", text: $draftSource)
                             .textFieldStyle(.roundedBorder)
                             .font(.system(size: 12))
                     }
                     VStack(alignment: .leading, spacing: 3) {
-                        Text("修改译文（翻译结果，留空则仅保留原文）")
+                        Text(isEn ? "Edit Translation (leave blank to keep original only)" : "修改译文（翻译结果，留空则仅保留原文）")
                             .font(.system(size: 10, weight: .semibold))
                             .foregroundColor(.mint.opacity(0.9))
-                        TextField("输入修正后的译文...", text: $draftTranslated)
+                        TextField(isEn ? "Enter corrected translation..." : "输入修正后的译文...", text: $draftTranslated)
                             .textFieldStyle(.roundedBorder)
                             .font(.system(size: 12))
                     }
                     HStack(spacing: 8) {
-                        Button("保存修改") {
+                        Button(isEn ? "Save" : "保存修改") {
                             onRevise(draftSource, draftTranslated, false)
                             isEditing = false
                         }
@@ -5122,14 +5740,14 @@ struct SubtitleRowCard: View {
                             onRevise(draftSource, draftTranslated, true)
                             isEditing = false
                         }) {
-                            Label("保存并结合上下文重翻", systemImage: "arrow.triangle.2.circlepath")
+                            Label(isEn ? "Save & Re-translate" : "保存并结合上下文重翻", systemImage: "arrow.triangle.2.circlepath")
                         }
                         .buttonStyle(.borderedProminent)
                         .disabled(isRevising || draftSource.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
 
                         Spacer()
 
-                        Button("取消") {
+                        Button(isEn ? "Cancel" : "取消") {
                             isEditing = false
                         }
                         .buttonStyle(.plain)
@@ -5187,6 +5805,7 @@ struct AsrChoiceCard: View {
     let ready: Bool
     let selected: Bool
     let recommended: Bool
+    var isEn: Bool = false
     let onSelect: () -> Void
 
     var body: some View {
@@ -5207,13 +5826,13 @@ struct AsrChoiceCard: View {
                     .lineLimit(2)
                     .fixedSize(horizontal: false, vertical: true)
                 HStack(spacing: 6) {
-                    Text(ready ? "已内置 · \(size)" : "未找到")
+                    Text(ready ? (isEn ? "Ready · \(size)" : "已内置 · \(size)") : (isEn ? "Missing" : "未找到"))
                         .font(.system(size: 10, design: .monospaced))
                         .foregroundColor(ready ? .green : .yellow)
                         .lineLimit(1)
                     Spacer(minLength: 2)
                     if recommended {
-                        Text("推荐")
+                        Text(isEn ? "Pick" : "推荐")
                             .font(.system(size: 9.5, weight: .bold))
                             .foregroundColor(.mint)
                             .padding(.horizontal, 5)
@@ -5290,7 +5909,7 @@ struct OppoFloatingSubtitleView: View {
                         .foregroundColor(.white.opacity(0.8))
                 }
                 .buttonStyle(.plain)
-                .help("展开实时字幕悬浮窗")
+                .help(vm.L("展开实时字幕悬浮窗", "Expand floating subtitle overlay"))
             }
             .padding(.horizontal, 12)
             .frame(width: 132, height: 40)
@@ -5321,7 +5940,7 @@ struct OppoFloatingSubtitleView: View {
                 .fill(vm.isRunning ? (vm.isPaused ? Color.yellow : Color.green) : Color.gray.opacity(0.6))
                 .frame(width: 8, height: 8)
             if vm.isClickThrough && hover.isTempUnlockedByOption {
-                Text("⌥ 临时解锁")
+                Text(vm.L("⌥ 临时解锁", "⌥ Unlocked"))
                     .font(.system(size: 9.5, weight: .bold))
                     .lineLimit(1)
                     .fixedSize()
@@ -5343,7 +5962,7 @@ struct OppoFloatingSubtitleView: View {
                 HStack(spacing: 3) {
                     Image(systemName: vm.isImmersiveMode ? "film.fill" : "film")
                         .font(.system(size: 10.5))
-                    Text("字幕")
+                    Text(vm.L("字幕", "Cinema"))
                         .font(.system(size: 10.5, weight: .semibold))
                         .lineLimit(1)
                 }
@@ -5355,13 +5974,15 @@ struct OppoFloatingSubtitleView: View {
             }
             .buttonStyle(.plain)
             .fixedSize()
-            .help(vm.isImmersiveMode ? "切换回卡片模式（当前：沉浸式无框阴影字幕）" : "切换为沉浸式字幕模式（无框透明 + 柔和文字阴影）")
+            .help(vm.isImmersiveMode
+                  ? vm.L("切换回卡片模式（当前：沉浸式无框阴影字幕）", "Switch to card mode (currently immersive borderless cinema)")
+                  : vm.L("切换为沉浸式字幕模式（无框透明 + 柔和文字阴影）", "Switch to immersive borderless subtitle mode"))
 
             Button(action: { vm.autoFollowLive.toggle() }) {
                 HStack(spacing: 3) {
                     Image(systemName: vm.autoFollowLive ? "arrow.down.to.line.circle.fill" : "arrow.down.to.line")
                         .font(.system(size: 10.5))
-                    Text("实时")
+                    Text(vm.L("实时", "Live"))
                         .font(.system(size: 10.5, weight: .semibold))
                         .lineLimit(1)
                 }
@@ -5373,7 +5994,9 @@ struct OppoFloatingSubtitleView: View {
             }
             .buttonStyle(.plain)
             .fixedSize()
-            .help(vm.autoFollowLive ? "默认实时跟随正在说的内容（点击暂停滚动回看）" : "点击恢复自动跟随最新字幕")
+            .help(vm.autoFollowLive
+                  ? vm.L("默认实时跟随正在说的内容（点击暂停滚动回看）", "Auto-following live speech (click to scroll history)")
+                  : vm.L("点击恢复自动跟随最新字幕", "Click to resume auto-follow"))
 
             Button(action: { vm.toggleClickThrough() }) {
                 Image(systemName: vm.isClickThrough ? "lock.fill" : "lock.open")
@@ -5381,7 +6004,7 @@ struct OppoFloatingSubtitleView: View {
                     .foregroundColor(vm.isClickThrough ? .cyan : .white.opacity(0.78))
             }
             .buttonStyle(.plain)
-            .help("鼠标穿透锁定")
+            .help(vm.L("鼠标穿透锁定", "Click-through lock"))
 
             moreActionsMenu
 
@@ -5391,7 +6014,7 @@ struct OppoFloatingSubtitleView: View {
                     .foregroundColor(vm.isRunning ? .red : .green)
             }
             .buttonStyle(.plain)
-            .help(vm.isRunning ? "停止" : "开始实时字幕")
+            .help(vm.isRunning ? vm.L("停止", "Stop") : vm.L("开始实时字幕", "Start live subtitles"))
 
             Button(action: { vm.setOverlayVisible(false) }) {
                 Image(systemName: "xmark.circle")
@@ -5399,7 +6022,7 @@ struct OppoFloatingSubtitleView: View {
                     .foregroundColor(.white.opacity(0.72))
             }
             .buttonStyle(.plain)
-            .help("隐藏悬浮窗（主界面或菜单栏可重新打开）")
+            .help(vm.L("隐藏悬浮窗（主界面或菜单栏可重新打开）", "Hide floating overlay (reopen from main window or menu bar)"))
         }
         .foregroundColor(.white.opacity(0.88))
         .padding(.horizontal, 12)
@@ -5419,7 +6042,7 @@ struct OppoFloatingSubtitleView: View {
             if item.id == "groq" { return "⚡ " }
             return item.isOnline ? "🔌 " : "🖥️ "
         }()
-        let suffix = item.isReady ? "" : "（未配置 · 去填写）"
+        let suffix = item.isReady ? "" : vm.L("（未配置 · 去填写）", " (Setup required)")
         return "\(prefix)\(emoji)\(item.name)\(suffix)"
     }
 
@@ -5431,12 +6054,12 @@ struct OppoFloatingSubtitleView: View {
                 }
             }
             Divider()
-            Button("➕ 新增自定义模型接入...") {
+            Button(vm.L("➕ 新增自定义模型接入...", "➕ Add Custom Provider...")) {
                 vm.editingProviderId = "__add_custom__"
                 vm.selectedSettingsSubTab = .engine
                 vm.showMainWindow(tab: .settings)
             }
-            Button("⚙️ 打开模型与 API 配置...") {
+            Button(vm.L("⚙️ 打开模型与 API 配置...", "⚙️ Open Model & API Settings...")) {
                 vm.selectedSettingsSubTab = .engine
                 vm.showMainWindow(tab: .settings)
             }
@@ -5466,35 +6089,35 @@ struct OppoFloatingSubtitleView: View {
         .buttonStyle(.plain)
         .menuIndicator(.hidden)
         .fixedSize()
-        .help("当前推理引擎（点击一键切换已配置的方案，未配置项点击跳转填写且不影响当前方案）")
+        .help(vm.L("当前推理引擎（点击一键切换已配置的方案，未配置项点击跳转填写且不影响当前方案）", "Active inference engine (click to switch configured providers)"))
     }
 
     private var captureModeMenu: some View {
         Menu {
             ForEach(CaptureModeOption.allCases) { opt in
-                Button(opt.label) { vm.captureMode = opt }
+                Button(opt.label(isEn: vm.isEnglish)) { vm.captureMode = opt }
             }
             Divider()
-            Menu("切换启用方案（本地 / 云端 / 自定义）") {
+            Menu(vm.L("切换启用方案（本地 / 云端 / 自定义）", "Switch Engine (Local / Cloud / Custom)")) {
                 ForEach(vm.allProviders) { item in
                     Button(providerMenuLabel(item)) {
                         vm.activateProvider(item.id)
                     }
                 }
                 Divider()
-                Button("➕ 新增自定义模型接入...") {
+                Button(vm.L("➕ 新增自定义模型接入...", "➕ Add Custom Provider...")) {
                     vm.editingProviderId = "__add_custom__"
                     vm.selectedSettingsSubTab = .engine
                     vm.showMainWindow(tab: .settings)
                 }
-                Button("⚙️ 配置云端 API Key 与模型...") {
+                Button(vm.L("⚙️ 配置云端 API Key 与模型...", "⚙️ Configure API Key & Models...")) {
                     vm.selectedSettingsSubTab = .engine
                     vm.showMainWindow(tab: .settings)
                 }
             }
             Divider()
-            Menu("选择麦克风") {
-                Button(vm.selectedMicId == nil ? "✓ 系统默认麦克风" : "系统默认麦克风") {
+            Menu(vm.L("选择麦克风", "Select Microphone")) {
+                Button(vm.selectedMicId == nil ? vm.L("✓ 系统默认麦克风", "✓ System Default Microphone") : vm.L("系统默认麦克风", "System Default Microphone")) {
                     vm.selectedMicId = nil
                 }
                 ForEach(vm.microphones) { mic in
@@ -5503,12 +6126,12 @@ struct OppoFloatingSubtitleView: View {
                     }
                 }
                 Divider()
-                Button("刷新麦克风列表") { vm.refreshMics() }
+                Button(vm.L("刷新麦克风列表", "Refresh Microphones")) { vm.refreshMics() }
             }
         } label: {
             HStack(spacing: 4) {
                 Image(systemName: "waveform").font(.system(size: 10))
-                Text(vm.captureMode.label)
+                Text(vm.captureMode.label(isEn: vm.isEnglish))
                     .font(.system(size: 11, weight: .medium))
                     .lineLimit(1)
                     .fixedSize()
@@ -5531,10 +6154,10 @@ struct OppoFloatingSubtitleView: View {
     private var targetLangMenu: some View {
         let shortTarget: String = {
             switch vm.targetLang {
-            case "zh": return "中文"
+            case "zh": return vm.L("中文", "ZH")
             case "en": return "EN"
-            case "ja": return "日文"
-            case "ko": return "韩文"
+            case "ja": return vm.L("日文", "JA")
+            case "ko": return vm.L("韩文", "KO")
             default: return vm.targetLang.uppercased()
             }
         }()
@@ -5546,7 +6169,7 @@ struct OppoFloatingSubtitleView: View {
         } label: {
             HStack(spacing: 4) {
                 Image(systemName: "globe").font(.system(size: 10))
-                Text("译→\(shortTarget)")
+                Text(vm.L("译→\(shortTarget)", "→\(shortTarget)"))
                     .font(.system(size: 11, weight: .medium))
                     .lineLimit(1)
                     .fixedSize()
@@ -5571,12 +6194,12 @@ struct OppoFloatingSubtitleView: View {
             ForEach(1...6, id: \.self) { count in
                 let label: String = {
                     switch count {
-                    case 1: return "1 句（极简单句）"
-                    case 2: return "2 句（推荐 · 上文 + 当前）"
-                    case 3: return "3 句（三句上下文）"
-                    case 4: return "4 句（四句上下文）"
-                    case 5: return "5 句（五句完整语境）"
-                    default: return "6 句（六句长上下文）"
+                    case 1: return vm.L("1 句（极简单句）", "1 line (Minimal)")
+                    case 2: return vm.L("2 句（推荐 · 上文 + 当前）", "2 lines (Recommended · Context + Current)")
+                    case 3: return vm.L("3 句（三句上下文）", "3 lines (3-sentence context)")
+                    case 4: return vm.L("4 句（四句上下文）", "4 lines (4-sentence context)")
+                    case 5: return vm.L("5 句（五句完整语境）", "5 lines (Extended context)")
+                    default: return vm.L("6 句（六句长上下文）", "6 lines (Full context)")
                     }
                 }()
                 Button(vm.subtitleContextLines == count ? "✓ \(label)" : label) {
@@ -5587,13 +6210,15 @@ struct OppoFloatingSubtitleView: View {
                 }
             }
             Divider()
-            Button(vm.autoFollowLive ? "📜 展开滚动历史（查看全部 60 句）" : "✓ 滚动历史模式（点击恢复实时跟随）") {
+            Button(vm.autoFollowLive
+                   ? vm.L("📜 展开滚动历史（查看全部 60 句）", "📜 Scrollable History (up to 60 lines)")
+                   : vm.L("✓ 滚动历史模式（点击恢复实时跟随）", "✓ History Scroll Mode (click to resume Live)")) {
                 vm.autoFollowLive.toggle()
             }
         } label: {
             HStack(spacing: 4) {
                 Image(systemName: "text.justify.left").font(.system(size: 9.5))
-                Text("\(vm.subtitleContextLines)句")
+                Text(vm.L("\(vm.subtitleContextLines)句", "\(vm.subtitleContextLines)L"))
                     .font(.system(size: 11, weight: .medium))
                     .lineLimit(1)
                     .fixedSize()
@@ -5611,43 +6236,60 @@ struct OppoFloatingSubtitleView: View {
         .buttonStyle(.plain)
         .menuIndicator(.hidden)
         .fixedSize()
-        .help("调节悬浮窗始终显示的上下文句数（默认 2 句，可调 1~6 句）")
+        .help(vm.L("调节悬浮窗始终显示的上下文句数（默认 2 句，可调 1~6 句）", "Adjust always-visible context lines (1–6, default 2)"))
     }
 
     private var moreActionsMenu: some View {
         Menu {
-            Button("增大字幕字号 (A+)  当前 \(Int(vm.fontSize))pt") {
+            Button(vm.L("增大字幕字号 (A+)  当前 \(Int(vm.fontSize))pt", "Larger Font (A+)  Now \(Int(vm.fontSize))pt")) {
                 vm.fontSize = min(30, vm.fontSize + 1)
             }
-            Button("减小字幕字号 (A-)") {
+            Button(vm.L("减小字幕字号 (A-)", "Smaller Font (A-)")) {
                 vm.fontSize = max(11, vm.fontSize - 1)
             }
             Divider()
-            Button("增加上下文句数 (+1)  当前 \(vm.subtitleContextLines) 句") {
+            Button(vm.L("增加上下文句数 (+1)  当前 \(vm.subtitleContextLines) 句", "More Context Lines (+1)  Now \(vm.subtitleContextLines)")) {
                 vm.subtitleContextLines = min(6, vm.subtitleContextLines + 1)
             }
-            Button("减少上下文句数 (-1)") {
+            Button(vm.L("减少上下文句数 (-1)", "Fewer Context Lines (-1)")) {
                 vm.subtitleContextLines = max(1, vm.subtitleContextLines - 1)
             }
             Divider()
-            Button(vm.showOriginal ? "✓ 双语显示（原文 + 译文）" : "双语显示（原文 + 译文）") {
+            Button(vm.showOriginal ? vm.L("✓ 双语显示（原文 + 译文）", "✓ Bilingual (Original + Translation)") : vm.L("双语显示（原文 + 译文）", "Bilingual (Original + Translation)")) {
                 vm.showOriginal = true
             }
-            Button(!vm.showOriginal ? "✓ 仅显示译文" : "仅显示译文") {
+            Button(!vm.showOriginal ? vm.L("✓ 仅显示译文", "✓ Translation Only") : vm.L("仅显示译文", "Translation Only")) {
                 vm.showOriginal = false
             }
             Divider()
-            Button(vm.isExpanded ? "收起导出栏" : "展开导出栏（SRT / MD / WAV）") {
+            Menu(vm.L("🌐 界面语言 (Language)", "🌐 Interface Language")) {
+                ForEach(AppUILanguage.allCases) { lang in
+                    Button(vm.appLanguage == lang ? "✓ \(lang.displayName)" : lang.displayName) {
+                        vm.appLanguage = lang
+                    }
+                }
+            }
+            Divider()
+            Button(vm.L("复制全部译文", "Copy All Translations")) {
+                vm.copySubtitles(transcript.segments, kind: .translationsOnly)
+            }
+            .disabled(transcript.segments.isEmpty)
+            Button(vm.L("复制 SRT 字幕内容", "Copy SRT Subtitle Text")) {
+                vm.copySubtitles(transcript.segments, kind: .srt)
+            }
+            .disabled(transcript.segments.isEmpty)
+            Divider()
+            Button(vm.isExpanded ? vm.L("收起导出栏", "Hide Export Bar") : vm.L("展开导出栏（SRT / MD / WAV）", "Show Export Bar (SRT / MD / WAV)")) {
                 vm.toggleExpanded()
             }
-            Button("收起为迷你悬浮胶囊") {
+            Button(vm.L("收起为迷你悬浮胶囊", "Minimize to Floating Pill")) {
                 vm.toggleMinimizedPill()
             }
             Divider()
-            Button("打开主界面与模型配置...") {
+            Button(vm.L("打开主界面与模型配置...", "Open Main Window & Settings...")) {
                 vm.showMainWindow(tab: .settings)
             }
-            Button("查看历史记录...") {
+            Button(vm.L("查看历史记录...", "View History...")) {
                 vm.showMainWindow(tab: .history)
             }
         } label: {
@@ -5661,7 +6303,7 @@ struct OppoFloatingSubtitleView: View {
         .buttonStyle(.plain)
         .menuIndicator(.hidden)
         .fixedSize()
-        .help("更多设置：字号 A+/A-、双语/仅译文、导出、主界面")
+        .help(vm.L("更多设置：字号 A+/A-、双语/仅译文、界面语言、导出、主界面", "More options: font size, bilingual, UI language, export, settings"))
     }
 
     private var fullCardBody: some View {
@@ -5684,7 +6326,9 @@ struct OppoFloatingSubtitleView: View {
                             VStack(alignment: .center, spacing: 6) {
                                 Spacer(minLength: 0)
                                 if transcript.segments.isEmpty {
-                                    Text(vm.isRunning ? "正在监听，说话后自动显示无框双语字幕..." : "点击 ▶ 开始实时双语字幕")
+                                    Text(vm.isRunning
+                                         ? vm.L("正在监听，说话后自动显示无框双语字幕...", "Listening — borderless bilingual subtitles will appear as speech starts...")
+                                         : vm.L("点击 ▶ 开始实时双语字幕", "Click ▶ to start live bilingual subtitles"))
                                         .font(.system(size: vm.fontSize, weight: .medium))
                                         .foregroundColor(.white.opacity(0.85))
                                         .multilineTextAlignment(.center)
@@ -5706,6 +6350,7 @@ struct OppoFloatingSubtitleView: View {
                                                     .foregroundColor(.white.opacity(isLatest ? (hasDistinctTranslation ? 0.90 : 0.98) : 0.72))
                                                     .multilineTextAlignment(.center)
                                                     .fixedSize(horizontal: false, vertical: true)
+                                                    .textSelection(.enabled)
                                                     .shadow(color: .black.opacity(0.98), radius: 1.5, x: 0, y: 1)
                                                     .shadow(color: .black.opacity(0.90), radius: 5, x: 0, y: 2)
                                                     .shadow(color: .black.opacity(0.65), radius: 12, x: 0, y: 3)
@@ -5716,6 +6361,7 @@ struct OppoFloatingSubtitleView: View {
                                                     .foregroundColor(.white.opacity(isLatest ? (seg.isDraft ? 0.96 : 1.0) : 0.82))
                                                     .multilineTextAlignment(.center)
                                                     .fixedSize(horizontal: false, vertical: true)
+                                                    .textSelection(.enabled)
                                                     .shadow(color: .black.opacity(0.98), radius: 1.5, x: 0, y: 1)
                                                     .shadow(color: .black.opacity(0.92), radius: 6, x: 0, y: 2)
                                                     .shadow(color: .black.opacity(0.70), radius: 14, x: 0, y: 3)
@@ -5729,6 +6375,24 @@ struct OppoFloatingSubtitleView: View {
                                                 .blur(radius: 3.5)
                                         )
                                         .frame(maxWidth: .infinity, alignment: .center)
+                                        .contextMenu {
+                                            if hasDistinctTranslation {
+                                                Button(vm.L("复制此条译文", "Copy Translation")) {
+                                                    vm.copyToClipboard(seg.translatedText, notice: vm.L("已复制该条译文", "Copied translation"))
+                                                }
+                                            }
+                                            Button(vm.L("复制此条双语字幕", "Copy Bilingual Line")) {
+                                                let txt = hasDistinctTranslation ? "\(seg.sourceText)\n\(seg.translatedText)" : seg.sourceText
+                                                vm.copyToClipboard(txt, notice: vm.L("已复制该条字幕", "Copied subtitle"))
+                                            }
+                                            Divider()
+                                            Button(vm.L("复制全部译文", "Copy All Translations")) {
+                                                vm.copySubtitles(transcript.segments, kind: .translationsOnly)
+                                            }
+                                            Button(vm.L("复制 SRT 字幕内容", "Copy SRT Subtitle Text")) {
+                                                vm.copySubtitles(transcript.segments, kind: .srt)
+                                            }
+                                        }
                                         .id(seg.id)
                                     }
                                     Color.clear
@@ -5758,7 +6422,9 @@ struct OppoFloatingSubtitleView: View {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 8) {
                         if transcript.segments.isEmpty {
-                            Text(vm.isRunning ? "正在监听（\(vm.captureMode.label)），说话或播放声音后实时出字幕..." : "点击右上角 ▶ 开始实时字幕（拖拽四角可自由缩放）")
+                            Text(vm.isRunning
+                                 ? vm.L("正在监听（\(vm.captureMode.label(isEn: false))），说话或播放声音后实时出字幕...", "Listening (\(vm.captureMode.label(isEn: true))) — speak or play audio to see live subtitles...")
+                                 : vm.L("点击右上角 ▶ 开始实时字幕（拖拽四角可自由缩放）", "Click ▶ at top-right to start live subtitles (drag corners to resize)"))
                                 .font(.system(size: vm.fontSize - 1))
                                 .foregroundColor(.white.opacity(0.6))
                                 .padding(.vertical, 8)
@@ -5797,11 +6463,11 @@ struct OppoFloatingSubtitleView: View {
                                 .frame(maxWidth: .infinity, alignment: .leading)
                                 .contextMenu {
                                     if !seg.isDraft {
-                                        Button("修改此条原文 / 译文...") {
+                                        Button(vm.L("修改此条原文 / 译文...", "Edit Original / Translation...")) {
                                             vm.openEditorForLiveSegment(seg.id)
                                         }
                                         if let sid = vm.activeSessionId, !seg.translatedText.isEmpty {
-                                            Button("结合上下文重翻此句") {
+                                            Button(vm.L("结合上下文重翻此句", "Re-translate with Context")) {
                                                 vm.reviseSegment(
                                                     sessionId: sid,
                                                     segmentId: seg.id,
@@ -5812,9 +6478,21 @@ struct OppoFloatingSubtitleView: View {
                                             }
                                         }
                                     }
-                                    Button("复制此条字幕") {
+                                    if hasDistinctTranslation {
+                                        Button(vm.L("复制此条译文", "Copy Translation")) {
+                                            vm.copyToClipboard(seg.translatedText, notice: vm.L("已复制该条译文", "Copied translation"))
+                                        }
+                                    }
+                                    Button(vm.L("复制此条双语字幕", "Copy Bilingual Subtitle")) {
                                         let txt = hasDistinctTranslation ? "\(seg.sourceText)\n\(seg.translatedText)" : seg.sourceText
-                                        vm.copyToClipboard(txt, notice: "已复制该条字幕")
+                                        vm.copyToClipboard(txt, notice: vm.L("已复制该条字幕", "Copied subtitle"))
+                                    }
+                                    Divider()
+                                    Button(vm.L("复制全部译文", "Copy All Translations")) {
+                                        vm.copySubtitles(transcript.segments, kind: .translationsOnly)
+                                    }
+                                    Button(vm.L("复制 SRT 字幕内容", "Copy SRT Subtitle Text")) {
+                                        vm.copySubtitles(transcript.segments, kind: .srt)
                                     }
                                 }
                                 .id(seg.id)
@@ -5838,7 +6516,7 @@ struct OppoFloatingSubtitleView: View {
                             HStack(spacing: 4) {
                                 Image(systemName: "arrow.down.to.line")
                                     .font(.system(size: 10, weight: .bold))
-                                Text("回到当前正在说的内容")
+                                Text(vm.L("回到当前正在说的内容", "Jump to Live"))
                                     .font(.system(size: 10.5, weight: .semibold))
                             }
                             .foregroundColor(.white)
@@ -5873,15 +6551,25 @@ struct OppoFloatingSubtitleView: View {
             } // end else (card scroll mode)
 
             if vm.isExpanded && (!vm.isClickThrough || hover.isTempUnlockedByOption) {
-                HStack(spacing: 12) {
-                    Button("导出 SRT") { vm.exportSubtitlesWithPanel(format: .srt) }
+                HStack(spacing: 8) {
+                    Button(vm.L("复制译文", "Copy Trans")) {
+                        vm.copySubtitles(transcript.segments, kind: .translationsOnly)
+                    }
+                    .buttonStyle(.bordered)
+                    .disabled(transcript.segments.isEmpty)
+                    Button(vm.L("复制 SRT", "Copy SRT")) {
+                        vm.copySubtitles(transcript.segments, kind: .srt)
+                    }
+                    .buttonStyle(.bordered)
+                    .disabled(transcript.segments.isEmpty)
+                    Button(vm.L("导出 SRT", "Export SRT")) { vm.exportSubtitlesWithPanel(format: .srt) }
                         .buttonStyle(.bordered)
-                    Button("导出 MD") { vm.exportSubtitlesWithPanel(format: .markdown) }
+                    Button(vm.L("导出 MD", "Export MD")) { vm.exportSubtitlesWithPanel(format: .markdown) }
                         .buttonStyle(.bordered)
-                    Button("导出录音 WAV") { vm.exportRecordingWithPanel() }
+                    Button(vm.L("导出 WAV", "Export WAV")) { vm.exportRecordingWithPanel() }
                         .buttonStyle(.bordered)
                     Spacer()
-                    Text("拖拽边角可调宽高")
+                    Text(vm.L("拖拽边角可调宽高", "Drag edges to resize"))
                         .font(.system(size: 10))
                         .foregroundColor(.white.opacity(0.45))
                 }
@@ -5901,13 +6589,13 @@ struct OppoFloatingSubtitleView: View {
                         HStack(spacing: 3) {
                             Image(systemName: "lock.fill")
                                 .font(.system(size: 9.5))
-                            Text("解锁")
+                            Text(vm.L("解锁", "Unlock"))
                                 .font(.system(size: 10, weight: .semibold))
                         }
                         .foregroundColor(.cyan)
                     }
                     .buttonStyle(.plain)
-                    .help("点击解除穿透锁定（或按住 Option ⌥ 临时操作整个悬浮窗）")
+                    .help(vm.L("点击解除穿透锁定（或按住 Option ⌥ 临时操作整个悬浮窗）", "Click to unlock click-through (or hold Option ⌥ temporarily)"))
 
                     Divider()
                         .frame(height: 10)
@@ -5919,7 +6607,7 @@ struct OppoFloatingSubtitleView: View {
                             .foregroundColor(.white.opacity(0.8))
                     }
                     .buttonStyle(.plain)
-                    .help("打开主界面与模型配置")
+                    .help(vm.L("打开主界面与模型配置", "Open Main Window & Settings"))
                 }
                 .padding(.horizontal, 9)
                 .padding(.vertical, 4)
@@ -5999,7 +6687,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             defer: false
         )
         win.minSize = NSSize(width: 960, height: 620)
-        win.title = "BabelFloat — 实时双语字幕"
+        win.title = vm.L("BabelFloat — 实时双语字幕", "BabelFloat — Live Bilingual Subtitles")
         win.appearance = NSAppearance(named: .darkAqua)
         win.center()
         win.isReleasedWhenClosed = false
@@ -6008,6 +6696,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         win.makeKeyAndOrderFront(nil)
         self.mainWindow = win
         self.vm.mainWindow = win
+        self.vm.onUILanguageChanged = { [weak self] in
+            self?.syncLocalizedChrome()
+        }
 
         // 2) OPPO-style Floating Subtitle Overlay NSPanel
         let screen = NSScreen.main?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1280, height: 800)
@@ -6076,6 +6767,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         let origLines = vm.subtitleContextLines
         let origImmersive = vm.isImmersiveMode
         let origSegments = vm.transcriptStore.segments
+        let origLanguage = vm.appLanguage
 
         let sampleSegs: [LiveSubtitle] = [
             LiveSubtitle(
@@ -6123,39 +6815,51 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         ]
 
         let steps: [(String, () -> Void, Bool)] = [
-            ("01_float_2lines_context.png", {
-                self.vm.isImmersiveMode = true
-                self.vm.autoFollowLive = true
+            ("zh_01_live.png", {
+                self.vm.appLanguage = .zh
                 self.vm.transcriptStore.segments = sampleSegs
-                self.vm.subtitleContextLines = 2
-                self.vm.hoverStore.isOverlayHovered = true
-            }, true),
-            ("02_float_3lines_context.png", {
-                self.vm.isImmersiveMode = true
-                self.vm.autoFollowLive = true
-                self.vm.transcriptStore.segments = sampleSegs
-                self.vm.subtitleContextLines = 3
-                self.vm.hoverStore.isOverlayHovered = true
-            }, true),
-            ("02b_float_toolbar_2lines.png", {
+                self.vm.selectedTab = .live
+            }, false),
+            ("zh_02_float.png", {
+                self.vm.appLanguage = .zh
                 self.vm.isImmersiveMode = false
                 self.vm.autoFollowLive = true
                 self.vm.transcriptStore.segments = sampleSegs
                 self.vm.subtitleContextLines = 2
                 self.vm.hoverStore.isOverlayHovered = true
             }, true),
-            ("03_settings_overlay_lines.png", {
+            ("en_01_live.png", {
+                self.vm.appLanguage = .en
+                self.vm.transcriptStore.segments = sampleSegs
+                self.vm.selectedTab = .live
+            }, false),
+            ("en_02_float.png", {
+                self.vm.appLanguage = .en
+                self.vm.isImmersiveMode = false
+                self.vm.autoFollowLive = true
+                self.vm.transcriptStore.segments = sampleSegs
+                self.vm.subtitleContextLines = 2
+                self.vm.hoverStore.isOverlayHovered = true
+            }, true),
+            ("en_03_settings_engine.png", {
+                self.vm.appLanguage = .en
+                self.vm.selectedTab = .settings
+                self.vm.selectedSettingsSubTab = .engine
+            }, false),
+            ("en_04_settings_hotwords.png", {
+                self.vm.appLanguage = .en
+                self.vm.selectedTab = .settings
+                self.vm.selectedSettingsSubTab = .hotwords
+            }, false),
+            ("en_05_settings_overlay.png", {
+                self.vm.appLanguage = .en
                 self.vm.subtitleContextLines = 2
                 self.vm.selectedTab = .settings
                 self.vm.selectedSettingsSubTab = .overlay
             }, false),
-            ("04_settings_hotwords.png", {
-                self.vm.selectedTab = .settings
-                self.vm.selectedSettingsSubTab = .hotwords
-            }, false),
-            ("05_live_main.png", {
-                self.vm.transcriptStore.segments = origSegments
-                self.vm.selectedTab = .live
+            ("en_06_history.png", {
+                self.vm.appLanguage = .en
+                self.vm.selectedTab = .history
             }, false),
         ]
 
@@ -6166,6 +6870,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
                 self.vm.subtitleContextLines = origLines
                 self.vm.activeProviderId = origActive
                 self.vm.editingProviderId = origEditing
+                self.vm.appLanguage = origLanguage
                 NSApp.terminate(nil)
                 return
             }
@@ -6209,17 +6914,29 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             img?.isTemplate = true
             btn.image = img
         }
+        rebuildMenuBar()
+    }
+
+    private func syncLocalizedChrome() {
+        mainWindow?.title = vm.L("BabelFloat — 实时双语字幕", "BabelFloat — Live Bilingual Subtitles")
+        rebuildMenuBar()
+    }
+
+    private func rebuildMenuBar() {
+        guard statusItem != nil else { return }
         let menu = NSMenu()
-        menu.addItem(NSMenuItem(title: "打开主界面（历史与配置）", action: #selector(openDashboard), keyEquivalent: "1"))
-        menu.addItem(NSMenuItem(title: "显示 / 置顶悬浮字幕窗", action: #selector(showPanel), keyEquivalent: "2"))
-        menu.addItem(NSMenuItem(title: "解锁鼠标穿透", action: #selector(unlockClickThrough), keyEquivalent: ""))
+        menu.addItem(NSMenuItem(title: vm.L("打开主界面（历史与配置）", "Open Main Window (History & Settings)"), action: #selector(openDashboard), keyEquivalent: "1"))
+        menu.addItem(NSMenuItem(title: vm.L("显示 / 置顶悬浮字幕窗", "Show / Bring Overlay to Front"), action: #selector(showPanel), keyEquivalent: "2"))
+        menu.addItem(NSMenuItem(title: vm.L("解锁鼠标穿透", "Unlock Click-Through"), action: #selector(unlockClickThrough), keyEquivalent: ""))
         menu.addItem(NSMenuItem.separator())
-        menu.addItem(NSMenuItem(title: "导出 SRT 字幕...", action: #selector(menuExportSrt), keyEquivalent: ""))
-        menu.addItem(NSMenuItem(title: "导出 WAV 录音...", action: #selector(menuExportWav), keyEquivalent: ""))
-        menu.addItem(NSMenuItem(title: "打开性能与诊断日志...", action: #selector(menuOpenLog), keyEquivalent: ""))
+        menu.addItem(NSMenuItem(title: vm.L("切换界面语言：English", "Switch Language: 简体中文"), action: #selector(toggleUILanguage), keyEquivalent: ""))
         menu.addItem(NSMenuItem.separator())
-        menu.addItem(NSMenuItem(title: "重启 BabelFloat", action: #selector(restartApp), keyEquivalent: "r"))
-        menu.addItem(NSMenuItem(title: "退出 BabelFloat", action: #selector(quitApp), keyEquivalent: "q"))
+        menu.addItem(NSMenuItem(title: vm.L("导出 SRT 字幕...", "Export SRT Subtitles..."), action: #selector(menuExportSrt), keyEquivalent: ""))
+        menu.addItem(NSMenuItem(title: vm.L("导出 WAV 录音...", "Export WAV Audio..."), action: #selector(menuExportWav), keyEquivalent: ""))
+        menu.addItem(NSMenuItem(title: vm.L("打开性能与诊断日志...", "Open Diagnostic Log..."), action: #selector(menuOpenLog), keyEquivalent: ""))
+        menu.addItem(NSMenuItem.separator())
+        menu.addItem(NSMenuItem(title: vm.L("重启 BabelFloat", "Restart BabelFloat"), action: #selector(restartApp), keyEquivalent: "r"))
+        menu.addItem(NSMenuItem(title: vm.L("退出 BabelFloat", "Quit BabelFloat"), action: #selector(quitApp), keyEquivalent: "q"))
         statusItem.menu = menu
     }
 
@@ -6230,6 +6947,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     }
     @objc private func unlockClickThrough() {
         vm.setClickThrough(false)
+    }
+    @objc private func toggleUILanguage() {
+        vm.appLanguage = vm.isEnglish ? .zh : .en
     }
     @objc private func menuExportSrt() { vm.exportSubtitlesWithPanel(format: .srt) }
     @objc private func menuExportWav() { vm.exportRecordingWithPanel() }

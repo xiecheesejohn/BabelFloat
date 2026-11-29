@@ -3,7 +3,6 @@ import 'dart:io';
 import 'dart:ui';
 
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart';
 
 import '../models/babel_models.dart';
 import '../state/babel_controller.dart';
@@ -227,7 +226,7 @@ class _OppoOverlayCardState extends State<OppoOverlayCard> {
               border: Border.all(color: engineColor.withValues(alpha: 0.35)),
             ),
             child: Text(
-              '${active.badgeLabel} · ${active.name}',
+              '${active.badgeLabelFor(c.isEnglish)} · ${active.localizedName(c.isEnglish)}',
               style: TextStyle(
                 color: engineColor,
                 fontSize: 10.5,
@@ -237,7 +236,8 @@ class _OppoOverlayCardState extends State<OppoOverlayCard> {
           ),
           const SizedBox(width: 6),
           _MiniPill(
-            label: '${_langLabel(c.sourceLang)} → ${_langLabel(c.targetLang)}',
+            label:
+                '${_langLabel(c.sourceLang, c.isEnglish)} → ${_langLabel(c.targetLang, c.isEnglish)}',
             icon: Icons.translate_rounded,
             onTap: () {
               const langs = ['zh', 'en', 'ja', 'ko'];
@@ -249,7 +249,7 @@ class _OppoOverlayCardState extends State<OppoOverlayCard> {
           const SizedBox(width: 6),
           // Adjustable 1–6 context lines popup menu
           PopupMenuButton<int>(
-            tooltip: '调整悬浮窗显示句数（上下文）',
+            tooltip: c.t('调整悬浮窗显示句数（上下文）', 'Adjust visible context lines'),
             color: const Color(0xFF1B202A),
             initialValue: c.subtitleContextLines,
             onSelected: c.setSubtitleContextLines,
@@ -258,7 +258,9 @@ class _OppoOverlayCardState extends State<OppoOverlayCard> {
                 PopupMenuItem(
                   value: n,
                   child: Text(
-                    n == 2 ? '显示 $n 句（推荐）' : '显示 $n 句',
+                    n == 2
+                        ? c.t('显示 $n 句（推荐）', '$n lines (Recommended)')
+                        : c.t('显示 $n 句', n == 1 ? '1 line' : '$n lines'),
                     style: TextStyle(
                       fontSize: 13,
                       fontWeight: n == c.subtitleContextLines
@@ -281,7 +283,8 @@ class _OppoOverlayCardState extends State<OppoOverlayCard> {
                       size: 12, color: Colors.white70),
                   const SizedBox(width: 4),
                   Text(
-                    '${c.subtitleContextLines}句',
+                    c.t('${c.subtitleContextLines}句',
+                        '${c.subtitleContextLines}L'),
                     style: const TextStyle(color: Colors.white, fontSize: 11),
                   ),
                 ],
@@ -290,7 +293,9 @@ class _OppoOverlayCardState extends State<OppoOverlayCard> {
           ),
           const Spacer(),
           _MiniIconButton(
-            tooltip: c.showOriginal ? '隐藏原文（仅译文）' : '显示双语',
+            tooltip: c.showOriginal
+                ? c.t('隐藏原文（仅译文）', 'Hide original (translation only)')
+                : c.t('显示双语', 'Show bilingual'),
             icon: c.showOriginal
                 ? Icons.subtitles_rounded
                 : Icons.subtitles_off_rounded,
@@ -299,7 +304,9 @@ class _OppoOverlayCardState extends State<OppoOverlayCard> {
           ),
           if (!Platform.isAndroid)
             _MiniIconButton(
-              tooltip: c.standaloneOverlayMode ? '返回完整主窗口' : '切换为置顶悬浮字幕条',
+              tooltip: c.standaloneOverlayMode
+                  ? c.t('返回完整主窗口', 'Return to main window')
+                  : c.t('切换为置顶悬浮字幕条', 'Switch to floating overlay bar'),
               icon: c.standaloneOverlayMode
                   ? Icons.open_in_full_rounded
                   : Icons.picture_in_picture_alt_rounded,
@@ -308,14 +315,18 @@ class _OppoOverlayCardState extends State<OppoOverlayCard> {
             )
           else
             _MiniIconButton(
-              tooltip: c.androidOverlayRunning ? '关闭全局悬浮窗' : '开启全局悬浮窗',
+              tooltip: c.androidOverlayRunning
+                  ? c.t('关闭全局悬浮窗', 'Close global floating overlay')
+                  : c.t('开启全局悬浮窗', 'Open global floating overlay'),
               icon: Icons.picture_in_picture_alt_rounded,
               active: c.androidOverlayRunning,
               onTap: c.toggleAndroidFloatingOverlay,
             ),
           if (!Platform.isAndroid)
             _MiniIconButton(
-              tooltip: c.overlayLocked ? '解除鼠标穿透锁定' : '开启鼠标穿透（观影/游戏防误触）',
+              tooltip: c.overlayLocked
+                  ? c.t('解除鼠标穿透锁定', 'Unlock click-through')
+                  : c.t('开启鼠标穿透（观影/游戏防误触）', 'Enable click-through lock'),
               icon: c.overlayLocked
                   ? Icons.lock_rounded
                   : Icons.lock_open_rounded,
@@ -323,7 +334,9 @@ class _OppoOverlayCardState extends State<OppoOverlayCard> {
               onTap: c.toggleOverlayLock,
             ),
           _MiniIconButton(
-            tooltip: c.overlayExpanded ? '收起历史列表' : '展开历史记录与导出',
+            tooltip: c.overlayExpanded
+                ? c.t('收起历史列表', 'Collapse history')
+                : c.t('展开历史记录与导出', 'Expand history & export'),
             icon: c.overlayExpanded
                 ? Icons.keyboard_arrow_up_rounded
                 : Icons.keyboard_arrow_down_rounded,
@@ -331,7 +344,9 @@ class _OppoOverlayCardState extends State<OppoOverlayCard> {
             onTap: c.toggleExpanded,
           ),
           _MiniIconButton(
-            tooltip: c.engineRunning ? (c.paused ? '继续识别' : '暂停识别') : '开始识别',
+            tooltip: c.engineRunning
+                ? (c.paused ? c.t('继续识别', 'Resume') : c.t('暂停识别', 'Pause'))
+                : c.t('开始识别', 'Start'),
             icon: c.engineRunning
                 ? (c.paused ? Icons.play_arrow_rounded : Icons.pause_rounded)
                 : Icons.play_arrow_rounded,
@@ -363,8 +378,14 @@ class _OppoOverlayCardState extends State<OppoOverlayCard> {
           Expanded(
             child: Text(
               c.engineRunning
-                  ? '正在监听（${c.captureMode.labelZh}），说话或播放视频后实时显示 ${c.subtitleContextLines} 句上下文双语字幕...'
-                  : '点击右上角「开始实时字幕」即可启动（支持系统声音内录与麦克风双轨采集）',
+                  ? c.t(
+                      '正在监听（${c.captureMode.labelZh}），说话或播放视频后实时显示 ${c.subtitleContextLines} 句上下文双语字幕...',
+                      'Listening (${c.captureMode.labelEn}) — up to ${c.subtitleContextLines} live bilingual context lines will appear here...',
+                    )
+                  : c.t(
+                      '点击右上角「开始实时字幕」即可启动（支持系统声音内录与麦克风双轨采集）',
+                      'Click "Start Subtitles" at top-right to begin (supports System Audio + Microphone dual capture)',
+                    ),
               style: TextStyle(
                 color: Colors.white60,
                 fontSize: (c.fontSize - 1).clamp(11.0, 20.0),
@@ -410,7 +431,7 @@ class _OppoOverlayCardState extends State<OppoOverlayCard> {
                       borderRadius: BorderRadius.circular(4),
                     ),
                     child: Text(
-                      seg.source.labelZh,
+                      seg.source.label(c.isEnglish),
                       style: TextStyle(
                         color: badgeColor,
                         fontSize: 10,
@@ -419,7 +440,7 @@ class _OppoOverlayCardState extends State<OppoOverlayCard> {
                     ),
                   ),
                   Expanded(
-                    child: Text(
+                    child: SelectableText(
                       seg.sourceText,
                       style: TextStyle(
                         color: hasDistinctTranslation
@@ -442,7 +463,7 @@ class _OppoOverlayCardState extends State<OppoOverlayCard> {
             if (hasDistinctTranslation)
               Padding(
                 padding: EdgeInsets.only(top: c.showOriginal ? 2 : 0),
-                child: Text(
+                child: SelectableText(
                   seg.translatedText,
                   style: TextStyle(
                     color: Colors.white,
@@ -476,18 +497,43 @@ class _OppoOverlayCardState extends State<OppoOverlayCard> {
             ),
             onPressed: c.liveSegments.isEmpty
                 ? null
-                : () {
-                    final text = c.liveSegments
-                        .map((s) =>
-                            '[${s.source.labelZh}] ${s.sourceText}\n${s.translatedText}')
-                        .join('\n\n');
-                    Clipboard.setData(ClipboardData(text: text));
+                : () async {
+                    await c.copySegments(c.liveSegments, mode: 'translations');
+                    if (!context.mounted) return;
                     ScaffoldMessenger.of(context).showSnackBar(
-                      const SnackBar(content: Text('已复制当前全部字幕')),
+                      SnackBar(
+                        content:
+                            Text(c.t('已复制全部译文', 'Copied all translations')),
+                      ),
                     );
                   },
             icon: const Icon(Icons.copy_rounded, size: 15),
-            label: const Text('复制', style: TextStyle(fontSize: 12)),
+            label: Text(c.t('复制译文', 'Copy Trans'),
+                style: const TextStyle(fontSize: 12)),
+          ),
+          TextButton.icon(
+            style: TextButton.styleFrom(
+              foregroundColor: Colors.white70,
+              visualDensity: VisualDensity.compact,
+            ),
+            onPressed: c.liveSegments.isEmpty
+                ? null
+                : () async {
+                    await c.copySegments(
+                      c.liveSegments,
+                      mode: 'formatted',
+                      format: ExportSubtitleFormat.srt,
+                    );
+                    if (!context.mounted) return;
+                    ScaffoldMessenger.of(context).showSnackBar(
+                      SnackBar(
+                        content: Text(c.t('已复制 SRT 字幕内容', 'Copied SRT text')),
+                      ),
+                    );
+                  },
+            icon: const Icon(Icons.subtitles_outlined, size: 15),
+            label: Text(c.t('复制 SRT', 'Copy SRT'),
+                style: const TextStyle(fontSize: 12)),
           ),
           TextButton.icon(
             style: TextButton.styleFrom(
@@ -502,7 +548,8 @@ class _OppoOverlayCardState extends State<OppoOverlayCard> {
                       track: ExportSubtitleTrack.bilingualTranslatedFirst,
                     ),
             icon: const Icon(Icons.subtitles_rounded, size: 15),
-            label: const Text('导出 SRT', style: TextStyle(fontSize: 12)),
+            label: Text(c.t('导出 SRT', 'Export SRT'),
+                style: const TextStyle(fontSize: 12)),
           ),
           TextButton.icon(
             style: TextButton.styleFrom(
@@ -511,18 +558,19 @@ class _OppoOverlayCardState extends State<OppoOverlayCard> {
             ),
             onPressed: sid == null ? null : () => c.exportRecording(sid),
             icon: const Icon(Icons.audio_file_rounded, size: 15),
-            label: const Text('导出录音', style: TextStyle(fontSize: 12)),
+            label: Text(c.t('导出录音', 'Export WAV'),
+                style: const TextStyle(fontSize: 12)),
           ),
           const Spacer(),
           IconButton(
-            tooltip: '减小字号',
+            tooltip: c.t('减小字号', 'Decrease font size'),
             visualDensity: VisualDensity.compact,
             icon: const Icon(Icons.text_decrease_rounded,
                 size: 16, color: Colors.white60),
             onPressed: () => c.setFontSize(c.fontSize - 1),
           ),
           IconButton(
-            tooltip: '增大字号',
+            tooltip: c.t('增大字号', 'Increase font size'),
             visualDensity: VisualDensity.compact,
             icon: const Icon(Icons.text_increase_rounded,
                 size: 16, color: Colors.white60),
@@ -533,18 +581,18 @@ class _OppoOverlayCardState extends State<OppoOverlayCard> {
     );
   }
 
-  String _langLabel(String code) {
+  String _langLabel(String code, bool isEn) {
     switch (code) {
       case 'auto':
-        return '自动';
+        return isEn ? 'Auto' : '自动';
       case 'zh':
-        return '中文';
+        return isEn ? 'ZH' : '中文';
       case 'en':
         return 'EN';
       case 'ja':
-        return '日语';
+        return isEn ? 'JA' : '日语';
       case 'ko':
-        return '韩语';
+        return isEn ? 'KO' : '韩语';
       default:
         return code;
     }

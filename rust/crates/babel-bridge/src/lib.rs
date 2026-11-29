@@ -181,9 +181,11 @@ impl BabelController {
         );
         let use_sensevoice_only = config.asr_engine.eq_ignore_ascii_case("sensevoice");
         let (draft_asr, final_asr) = if config.cloud.is_asr_active() {
-            // SiliconFlow Cloud ASR mode:
-            // Keep ultra-fast local SenseVoice CPU (~40ms) for instant Pass-1 drafts (and
-            // zero-cost local fallback if network hiccups!), while Pass-2 calls SiliconFlow!
+            // Cloud ASR mode:
+            // Keep ultra-fast local SenseVoice CPU (~40ms) for instant Pass-1 drafts on its own
+            // dedicated thread, and build an INDEPENDENT local Pass-2 fallback (preferring local
+            // Whisper Metal when installed, never sharing Pass-1's Mutex!) so cloud timeouts
+            // NEVER block audio ingestion AND fall back to high-accuracy local Whisper!
             let local_draft = build_draft_asr_engine(
                 &config.models.asr_model,
                 &config.models.asr_tokens,
@@ -191,7 +193,19 @@ impl BabelController {
                 4,
             );
             let fallback = if config.cloud.fallback_to_local {
-                local_draft.clone()
+                let whisper_choice = if use_sensevoice_only {
+                    None
+                } else {
+                    config.models.whisper_model.as_deref()
+                };
+                Some(build_asr_engine(
+                    whisper_choice,
+                    &config.models.asr_model,
+                    &config.models.asr_tokens,
+                    &config.source_lang,
+                    &initial_prompt,
+                    4,
+                ))
             } else {
                 None
             };

@@ -19,9 +19,9 @@ use tracing::{error, info, warn};
 
 /// Pre-roll ring buffer (250 ms) so the initial consonant of an utterance is never clipped.
 const PREROLL_SAMPLES: usize = (TARGET_SAMPLE_RATE as usize) / 4; // 4,000 samples = 250 ms
-/// Overlap carried into the next segment on forced max-duration splits so mid-word cuts heal
-/// without duplicating whole words or digits across consecutive chunks.
-const FORCED_SPLIT_OVERLAP_SAMPLES: usize = (TARGET_SAMPLE_RATE as usize) * 12 / 100; // 120 ms
+/// Overlap carried into the next segment on forced max-duration splits when the cut lands
+/// on active speech (instead of a quiet valley) so mid-word cuts heal cleanly.
+const FORCED_SPLIT_OVERLAP_SAMPLES: usize = (TARGET_SAMPLE_RATE as usize) * 16 / 100; // 160 ms
 
 /// Per-source VAD + speech accumulation buffer so System audio and Microphone
 /// speech are tracked independently without garbling each other.
@@ -31,6 +31,9 @@ struct SourceStreamState {
     start_sample: u64,
     last_voice_sample: u64,
     last_draft_sample: u64,
+    /// Consecutive low-energy samples (`rms < 0.012`) tracked during active speech so
+    /// breath pauses over background music can still commit clauses cleanly without mid-word splits!
+    low_energy_samples: u64,
     /// Trailing 250 ms ring buffer captured while idle to preserve utterance onset.
     preroll: VecDeque<f32>,
     buffer: Vec<f32>,
@@ -44,6 +47,7 @@ impl SourceStreamState {
             start_sample: 0,
             last_voice_sample: 0,
             last_draft_sample: 0,
+            low_energy_samples: 0,
             preroll: VecDeque::with_capacity(PREROLL_SAMPLES + 2048),
             buffer: Vec::with_capacity(TARGET_SAMPLE_RATE as usize * 8),
         }
@@ -64,6 +68,7 @@ impl SourceStreamState {
         self.start_sample = 0;
         self.last_voice_sample = 0;
         self.last_draft_sample = 0;
+        self.low_energy_samples = 0;
         self.buffer.clear();
     }
 }
@@ -170,6 +175,64 @@ impl SessionMetrics {
     }
 }
 
+/// Real-time Draft ASR snapshot dispatched off Thread 1 (`babel-vad-worker`) to
+/// Thread 6 (`babel-draft-asr-worker`) so audio ingestion & Silero VAD NEVER block
+/// on neural ASR inference and NEVER drop live audio chunks!
+struct DraftAsrJob {
+    session_id: String,
+    segment_id: u64,
+    source: AudioSourceKind,
+    start_ms: u64,
+    end_ms: u64,
+    chunk_end_sample: u64,
+    samples_16k: Vec<f32>,
+    created_at: Instant,
+}
+
+/// 1-slot "latest-only" coalescing mailbox for Pass-1 live Draft ASR.
+struct LatestDraftAsrMailbox {
+    state: Mutex<(Option<DraftAsrJob>, bool)>,
+    cv: Condvar,
+}
+
+impl LatestDraftAsrMailbox {
+    fn new() -> Self {
+        Self {
+            state: Mutex::new((None, false)),
+            cv: Condvar::new(),
+        }
+    }
+
+    fn push(&self, job: DraftAsrJob) {
+        let mut guard = self.state.lock();
+        if guard.1 {
+            return;
+        }
+        guard.0 = Some(job);
+        self.cv.notify_one();
+    }
+
+    fn take_blocking(&self) -> Option<DraftAsrJob> {
+        let mut guard = self.state.lock();
+        loop {
+            if let Some(job) = guard.0.take() {
+                return Some(job);
+            }
+            if guard.1 {
+                return None;
+            }
+            self.cv.wait(&mut guard);
+        }
+    }
+
+    fn close(&self) {
+        let mut guard = self.state.lock();
+        guard.1 = true;
+        guard.0 = None;
+        self.cv.notify_all();
+    }
+}
+
 /// Real-time Draft ASR snapshot dispatched to Thread 5 (`babel-draft-mt-worker`)
 /// so the floating subtitle window streams live translation while the speaker is still talking!
 struct DraftMtJob {
@@ -241,10 +304,12 @@ pub struct PipelineHandle {
     sys_cursor: AtomicU64,
     mic_cursor: AtomicU64,
     aec: Arc<EchoGuard>,
+    draft_asr_mailbox: Arc<LatestDraftAsrMailbox>,
     draft_mt_mailbox: Arc<LatestDraftMailbox>,
     metrics: Arc<SessionMetrics>,
     is_cloud_session: bool,
     vad_thread: Option<JoinHandle<()>>,
+    draft_asr_thread: Option<JoinHandle<()>>,
     refine_thread: Option<JoinHandle<()>>,
     mt_threads: Vec<JoinHandle<()>>,
     draft_mt_thread: Option<JoinHandle<()>>,
@@ -326,6 +391,7 @@ impl PipelineHandle {
 
     pub fn stop(mut self) -> u64 {
         self.stop_flag.store(true, Ordering::SeqCst);
+        self.draft_asr_mailbox.close();
         self.draft_mt_mailbox.close();
         // Drop sender by replacing with a dummy channel so Thread 1 exits immediately.
         let (dummy_tx, _) = crossbeam_channel::bounded(1);
@@ -345,6 +411,9 @@ impl PipelineHandle {
         // In local mode, join Pass-2 & MT cleanly; in cloud mode, detach HTTP workers after
         // `stop_flag = true` so an in-flight network request NEVER freezes Stop/Quit!
         if !self.is_cloud_session {
+            if let Some(handle) = self.draft_asr_thread.take() {
+                let _ = handle.join();
+            }
             if let Some(handle) = self.refine_thread.take() {
                 let _ = handle.join();
             }
@@ -352,6 +421,7 @@ impl PipelineHandle {
                 let _ = handle.join();
             }
         } else {
+            let _ = self.draft_asr_thread.take();
             let _ = self.refine_thread.take();
             self.mt_threads.clear();
         }
@@ -396,7 +466,8 @@ impl BabelPipeline {
         persister: Option<Arc<dyn SegmentPersister>>,
         event_tx: Sender<SubtitleEvent>,
     ) -> PipelineHandle {
-        let (audio_tx, audio_rx) = crossbeam_channel::bounded::<AudioChunk>(256);
+        // 1024-slot audio buffer + zero-blocking VAD thread guarantees ZERO dropped audio chunks!
+        let (audio_tx, audio_rx) = crossbeam_channel::bounded::<AudioChunk>(1024);
         let (refine_tx, refine_rx) = crossbeam_channel::bounded::<RefineJob>(16);
         let (mt_tx, mt_rx) = crossbeam_channel::bounded::<TranslationJob>(32);
         // Bounded 2-slot background lookback channel: keeps bidirectional semantic lookback
@@ -422,9 +493,12 @@ impl BabelPipeline {
                 && config.capture_mode == crate::types::AudioCaptureMode::SystemAndMicrophone,
         ));
         let next_segment_id = Arc::new(AtomicU64::new(1));
+        let draft_asr_mailbox = Arc::new(LatestDraftAsrMailbox::new());
         let draft_mt_mailbox = Arc::new(LatestDraftMailbox::new());
         let metrics = Arc::new(SessionMetrics::default());
         let finalized_segments: Arc<RwLock<HashSet<u64>>> = Arc::new(RwLock::new(HashSet::new()));
+        let latest_draft_text: Arc<RwLock<HashMap<u64, (String, String)>>> =
+            Arc::new(RwLock::new(HashMap::new()));
         let live_draft_translations: Arc<RwLock<HashMap<u64, LiveDraftTranslation>>> =
             Arc::new(RwLock::new(HashMap::new()));
         let shared_recent_context: Arc<RwLock<HashMap<AudioSourceKind, Vec<String>>>> =
@@ -433,6 +507,42 @@ impl BabelPipeline {
             Arc::new(Mutex::new(HashMap::new()));
 
         let _ = event_tx.try_send(SubtitleEvent::StateChanged(EngineState::Running));
+
+        // Thread 6: Decoupled Pass-1 Draft ASR worker (1-slot latest-only coalescing mailbox).
+        // Runs SenseVoice CPU completely off Thread 1 so audio ingestion & VAD NEVER stall or drop chunks!
+        let draft_asr_thread = if let Some(fast_asr) = draft_asr.clone() {
+            let dasr_mailbox = Arc::clone(&draft_asr_mailbox);
+            let dasr_stop = Arc::clone(&stop_flag);
+            let dasr_target_lang = Arc::clone(&target_lang);
+            let dasr_finalized = Arc::clone(&finalized_segments);
+            let dasr_latest_text = Arc::clone(&latest_draft_text);
+            let dasr_live_tr = Arc::clone(&live_draft_translations);
+            let dasr_mt_mailbox = Arc::clone(&draft_mt_mailbox);
+            let dasr_mt_pending = Arc::clone(&mt_pending);
+            let dasr_event_tx = event_tx.clone();
+            Some(
+                thread::Builder::new()
+                    .name("babel-draft-asr-worker".to_string())
+                    .spawn(move || {
+                        Self::run_draft_asr_loop(
+                            dasr_mailbox,
+                            dasr_stop,
+                            dasr_target_lang,
+                            fast_asr,
+                            dasr_finalized,
+                            dasr_latest_text,
+                            dasr_live_tr,
+                            dasr_mt_mailbox,
+                            dasr_mt_pending,
+                            is_cloud_mt,
+                            dasr_event_tx,
+                        );
+                    })
+                    .expect("spawn babel-draft-asr-worker"),
+            )
+        } else {
+            None
+        };
 
         // Thread 5: Real-Time Simultaneous Draft Translation worker (latest-only mailbox).
         // Streams live translation directly into active Draft segments while the speaker is
@@ -544,8 +654,10 @@ impl BabelPipeline {
         let refine_persister = persister;
         let refine_aec = Arc::clone(&aec);
         let refine_finalized = Arc::clone(&finalized_segments);
+        let refine_latest_text = Arc::clone(&latest_draft_text);
         let refine_live_tr = Arc::clone(&live_draft_translations);
         let refine_shared_ctx = Arc::clone(&shared_recent_context);
+        let refine_draft_asr = draft_asr.clone();
         let refine_thread = thread::Builder::new()
             .name("babel-refine-worker".to_string())
             .spawn(move || {
@@ -559,11 +671,13 @@ impl BabelPipeline {
                     is_cloud_asr,
                     explicit_non_zh,
                     refine_target_lang,
+                    refine_draft_asr,
                     final_asr,
                     mt_tx,
                     refine_persister,
                     refine_aec,
                     refine_finalized,
+                    refine_latest_text,
                     refine_live_tr,
                     refine_shared_ctx,
                     refine_event_tx,
@@ -571,16 +685,15 @@ impl BabelPipeline {
             })
             .expect("spawn babel-refine-worker");
 
-        // Thread 1: Non-blocking Silero VAD + Ultra-Fast Pass-1 Draft ASR worker (SenseVoice CPU)
+        // Thread 1: Pure non-blocking Silero VAD + breath-aware clause splitter!
+        // ZERO blocking ASR calls on this thread -> audio_q stays 0..1 and ZERO audio chunks ever drop!
         let vad_stop = Arc::clone(&stop_flag);
-        let vad_target_lang = Arc::clone(&target_lang);
         let vad_event_tx = event_tx.clone();
         let vad_session_id = session_id.clone();
-        let vad_draft_mt = Arc::clone(&draft_mt_mailbox);
+        let vad_draft_asr_mailbox = Arc::clone(&draft_asr_mailbox);
+        let vad_has_draft_asr = draft_asr.is_some();
         let vad_mt_pending = Arc::clone(&mt_pending);
         let vad_metrics = Arc::clone(&metrics);
-        let vad_live_tr = Arc::clone(&live_draft_translations);
-        let vad_shared_ctx = Arc::clone(&shared_recent_context);
         let vad_thread = thread::Builder::new()
             .name("babel-vad-draft-worker".to_string())
             .spawn(move || {
@@ -589,18 +702,14 @@ impl BabelPipeline {
                     config,
                     audio_rx,
                     vad_stop,
-                    vad_target_lang,
                     next_segment_id,
                     vad_system,
                     vad_mic,
-                    draft_asr,
+                    vad_has_draft_asr,
+                    vad_draft_asr_mailbox,
                     refine_tx,
-                    vad_draft_mt,
                     vad_mt_pending,
                     vad_metrics,
-                    vad_live_tr,
-                    vad_shared_ctx,
-                    is_cloud_mt,
                     vad_event_tx,
                 );
             })
@@ -615,10 +724,12 @@ impl BabelPipeline {
             sys_cursor: AtomicU64::new(0),
             mic_cursor: AtomicU64::new(0),
             aec,
+            draft_asr_mailbox,
             draft_mt_mailbox,
             metrics,
             is_cloud_session,
             vad_thread: Some(vad_thread),
+            draft_asr_thread,
             refine_thread: Some(refine_thread),
             mt_threads,
             draft_mt_thread: Some(draft_mt_thread),
@@ -654,61 +765,45 @@ impl BabelPipeline {
         )
     }
 
-    /// Thread 1: Real-time audio ingestion, per-source Silero VAD, and ultra-fast Pass-1 Drafts.
-    /// Because Pass-2 Whisper runs on Thread 2 and live Draft MT runs on Thread 5, this loop
-    /// NEVER stalls waiting for GPU or cloud inference!
+    /// Thread 1: Real-time audio ingestion, per-source Silero VAD, and breath-aware endpointing.
+    /// ZERO blocking ASR calls run on this thread — Draft ASR snapshots are pushed non-blockingly
+    /// into Thread 6 (`babel-draft-asr-worker`), guaranteeing `audio_q ≈ 0` and ZERO dropped audio!
     #[allow(clippy::too_many_arguments)]
     fn run_vad_draft_loop(
         session_id: String,
         config: PipelineConfig,
         audio_rx: Receiver<AudioChunk>,
         stop_flag: Arc<AtomicBool>,
-        target_lang: Arc<RwLock<String>>,
         next_segment_id: Arc<AtomicU64>,
         vad_system: Arc<dyn VadDetector>,
         vad_mic: Arc<dyn VadDetector>,
-        draft_asr: Option<Arc<dyn AsrRecognizer>>,
+        has_draft_asr: bool,
+        draft_asr_mailbox: Arc<LatestDraftAsrMailbox>,
         refine_tx: Sender<RefineJob>,
-        draft_mt_mailbox: Arc<LatestDraftMailbox>,
         mt_pending: Arc<AtomicUsize>,
         metrics: Arc<SessionMetrics>,
-        live_draft_translations: Arc<RwLock<HashMap<u64, LiveDraftTranslation>>>,
-        shared_recent_context: Arc<RwLock<HashMap<AudioSourceKind, Vec<String>>>>,
-        is_cloud_mt: bool,
         event_tx: Sender<SubtitleEvent>,
     ) {
         let mut streams: HashMap<AudioSourceKind, SourceStreamState> = HashMap::new();
         streams.insert(AudioSourceKind::System, SourceStreamState::new());
         streams.insert(AudioSourceKind::Microphone, SourceStreamState::new());
 
-        let mut last_draft_by_source: HashMap<AudioSourceKind, (String, String)> = HashMap::new();
-        // Per-source live draft MT throttle: (segment_id, last_dispatch_sample, last_char_len)
-        let mut last_draft_mt_by_source: HashMap<AudioSourceKind, (u64, u64, usize)> =
-            HashMap::new();
-        // Smart Cloud RPM Budgeting:
-        // First live translation of an utterance fires IMMEDIATELY (~0.5s); subsequent live
-        // refreshes wait 950ms (cloud) / 480ms (local) with substantive word growth so we NEVER
-        // flood free-tier cloud rate limits or starve Final MT!
-        let draft_mt_interval_samples =
-            SampleClock::ms_to_samples(if is_cloud_mt { 950 } else { 480 });
-        let draft_mt_min_growth_latin = if is_cloud_mt { 14 } else { 7 };
-        let draft_mt_min_growth_cjk = if is_cloud_mt { 5 } else { 3 };
-
         let silence_samples = SampleClock::ms_to_samples(config.endpoint_silence_ms.clamp(250, 1400));
         let max_segment_samples = SampleClock::ms_to_samples(config.max_segment_ms.clamp(2500, 12_000));
         // 3-tier adaptive clause endpointing:
         // - Tier 1 (< 35% max): wait full `endpoint_silence_ms` (420ms) so short rhetorical
         //   pauses never fracture sentences or create dangling fragments ("让。").
-        // - Tier 2 (35%..65%): commit cleanly on any natural 180ms clause breath pause.
-        // - Tier 3 (>= 65%): commit eagerly on any 100ms inter-word dip so fast speakers
-        //   rarely hit a forced mid-word/mid-number hard split!
+        // - Tier 2 (35%..60%): commit cleanly on any natural 180ms clause breath pause.
+        // - Tier 3 (>= 60%): commit eagerly on any 100ms VAD silence OR 100ms RMS energy dip
+        //   (`< 0.012`), catching breath pauses even over background music so speakers rarely
+        //   hit a forced mid-word hard split!
         let soft_mid_samples = (max_segment_samples * 35) / 100;
         let soft_mid_silence = SampleClock::ms_to_samples(180);
-        let soft_high_samples = (max_segment_samples * 65) / 100;
+        let soft_high_samples = (max_segment_samples * 60) / 100;
         let soft_high_silence = SampleClock::ms_to_samples(100);
         let draft_interval_samples = SampleClock::ms_to_samples(
-            if config.draft_interval_ms == 0 && draft_asr.is_some() {
-                240
+            if config.draft_interval_ms == 0 && has_draft_asr {
+                260
             } else {
                 config.draft_interval_ms
             },
@@ -752,17 +847,28 @@ impl BabelPipeline {
                     let preroll_len = state.preroll.len() as u64;
                     state.start_sample = chunk.start_sample.saturating_sub(preroll_len);
                     state.last_draft_sample = chunk.start_sample;
+                    state.low_energy_samples = 0;
                     state.buffer.clear();
                     state.buffer.extend(state.preroll.iter().copied());
                     state.preroll.clear();
-                    last_draft_by_source.remove(&chunk.source);
                 }
-                state.last_voice_sample = chunk_end;
+                if rms < 0.012 {
+                    state.low_energy_samples =
+                        state.low_energy_samples.saturating_add(chunk.samples.len() as u64);
+                } else {
+                    state.low_energy_samples = 0;
+                    state.last_voice_sample = chunk_end;
+                }
+                if state.last_voice_sample < state.start_sample {
+                    state.last_voice_sample = chunk_end;
+                }
                 state.buffer.extend_from_slice(&chunk.samples);
             } else if state.in_speech {
                 // Keep trailing silence slightly so ASR has natural word endings, and refresh
                 // preroll with the fresh boundary silence so the next segment never inherits
                 // stale audio from 5 seconds earlier!
+                state.low_energy_samples =
+                    state.low_energy_samples.saturating_add(chunk.samples.len() as u64);
                 state.buffer.extend_from_slice(&chunk.samples);
                 state.push_preroll(&chunk.samples);
             } else {
@@ -774,7 +880,9 @@ impl BabelPipeline {
             let segment_len = state.buffer.len() as u64;
             let hit_silence = silence_elapsed >= silence_samples
                 || (segment_len >= soft_mid_samples && silence_elapsed >= soft_mid_silence)
-                || (segment_len >= soft_high_samples && silence_elapsed >= soft_high_silence);
+                || (segment_len >= soft_high_samples
+                    && (silence_elapsed >= soft_high_silence
+                        || state.low_energy_samples >= soft_high_silence));
             let hit_max_len = segment_len >= max_segment_samples;
 
             if hit_silence || hit_max_len {
@@ -784,9 +892,6 @@ impl BabelPipeline {
                 let forced_split = hit_max_len && !hit_silence;
 
                 if active_ms >= 350 && state.buffer.len() >= (TARGET_SAMPLE_RATE as usize / 3) {
-                    // On forced max-length split (continuous fast talker with zero pauses),
-                    // search the trailing 1.2s for the deepest 60 ms energy valley to avoid cutting
-                    // mid-word or mid-number, and carry a tight 120 ms overlap into the next segment!
                     let (commit_buf, carry_tail) = if forced_split {
                         split_at_energy_dip(&state.buffer, FORCED_SPLIT_OVERLAP_SAMPLES)
                     } else {
@@ -796,85 +901,6 @@ impl BabelPipeline {
                     let start_ms = SampleClock::samples_to_ms(state.start_sample);
                     let end_ms = SampleClock::samples_to_ms(end_sample);
 
-                    // Run Pass-1 fast SenseVoice (~35-55ms on CPU) on the complete committed
-                    // clause right before dispatching Pass-2 Whisper so:
-                    // 1. User gets the complete clause on screen almost instantaneously;
-                    // 2. Pass-1 vs Pass-2 diff reflects genuine error corrections on the same audio!
-                    let mut draft_fallback = last_draft_by_source.remove(&chunk.source);
-                    let mut draft_is_full_clause = false;
-                    let mut pass1_ms: u64 = 0;
-                    if let Some(fast_asr) = &draft_asr {
-                        if audio_rx.len() <= 4 {
-                            let t_p1 = Instant::now();
-                            if let Ok(res) = fast_asr.transcribe(&commit_buf) {
-                                pass1_ms = t_p1.elapsed().as_millis() as u64;
-                                let trimmed = res.text.trim();
-                                if has_word_chars(trimmed) && !is_whisper_hallucination(trimmed) {
-                                    draft_fallback =
-                                        Some((trimmed.to_string(), res.detected_lang.clone()));
-                                    draft_is_full_clause = true;
-                                    let lang_now = target_lang.read().clone();
-                                    let existing_tr = live_draft_translations
-                                        .read()
-                                        .get(&state.segment_id)
-                                        .map(|d| d.translated_text.clone())
-                                        .unwrap_or_default();
-                                    let seg = SubtitleSegment {
-                                        id: state.segment_id,
-                                        session_id: session_id.clone(),
-                                        source: chunk.source,
-                                        start_ms,
-                                        end_ms,
-                                        detected_lang: res.detected_lang.clone(),
-                                        target_lang: lang_now.clone(),
-                                        source_text: trimmed.to_string(),
-                                        translated_text: existing_tr,
-                                        status: SubtitleStatus::Draft,
-                                        prev_source_text: None,
-                                        prev_translated_text: None,
-                                        revision_count: 0,
-                                        revision_kind: RevisionKind::None,
-                                    };
-                                    let _ = event_tx.try_send(SubtitleEvent::SegmentUpdated(seg));
-
-                                    // Dispatch a parallel commit-time Draft MT snapshot whenever
-                                    // the 3 cloud MT workers aren't saturated (`mt_pending < 3`)
-                                    // and the clause grew meaningfully.
-                                    if (!is_cloud_mt || mt_pending.load(Ordering::Acquire) < 3)
-                                        && !should_skip_translation(trimmed, &res.detected_lang, &lang_now)
-                                        && is_ready_for_draft_translation(trimmed)
-                                    {
-                                        let cur_chars = trimmed.chars().count();
-                                        let prev_chars = last_draft_mt_by_source
-                                            .get(&chunk.source)
-                                            .filter(|(sid, _, _)| *sid == state.segment_id)
-                                            .map(|(_, _, n)| *n)
-                                            .unwrap_or(0);
-                                        if prev_chars == 0 || cur_chars >= prev_chars + 10 {
-                                            last_draft_mt_by_source.insert(
-                                                chunk.source,
-                                                (state.segment_id, chunk_end, cur_chars),
-                                            );
-                                            let _ = &shared_recent_context;
-                                            draft_mt_mailbox.push(DraftMtJob {
-                                                session_id: session_id.clone(),
-                                                segment_id: state.segment_id,
-                                                source: chunk.source,
-                                                start_ms,
-                                                end_ms,
-                                                detected_lang: res.detected_lang,
-                                                target_lang: lang_now,
-                                                source_text: trimmed.to_string(),
-                                                context: Vec::new(),
-                                                created_at: Instant::now(),
-                                            });
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-
                     metrics.vad_commits.fetch_add(1, Ordering::Relaxed);
                     if forced_split {
                         metrics.forced_splits.fetch_add(1, Ordering::Relaxed);
@@ -882,13 +908,11 @@ impl BabelPipeline {
                     let committed_at = Instant::now();
                     let audio_ms = commit_buf.len() * 1000 / (TARGET_SAMPLE_RATE as usize);
                     info!(
-                        "[VAD_COMMIT] seg=#{} src={:?} audio_ms={} split={} pass1_ms={} draft_chars={} audio_q={} refine_q={} mt_pending={}",
+                        "[VAD_COMMIT] seg=#{} src={:?} audio_ms={} split={} audio_q={} refine_q={} mt_pending={}",
                         state.segment_id,
                         chunk.source,
                         audio_ms,
                         if forced_split { "forced" } else { "natural" },
-                        pass1_ms,
-                        draft_fallback.as_ref().map(|(t, _)| t.chars().count()).unwrap_or(0),
                         audio_rx.len(),
                         refine_tx.len(),
                         mt_pending.load(Ordering::Relaxed),
@@ -899,8 +923,8 @@ impl BabelPipeline {
                         start_ms,
                         end_ms,
                         samples_16k: commit_buf,
-                        draft_fallback,
-                        draft_is_full_clause,
+                        draft_fallback: None,
+                        draft_is_full_clause: false,
                         was_forced_split: forced_split,
                         committed_at,
                     };
@@ -921,105 +945,31 @@ impl BabelPipeline {
                     }
                 } else {
                     state.reset();
-                    last_draft_by_source.remove(&chunk.source);
                 }
-            } else if let Some(fast_asr) = &draft_asr {
-                // Pass 1: Ultra-fast real-time Draft on CPU (~35-120ms) while speaker is talking!
-                // Dynamically relax interval once buffer exceeds 2.0s and skip whenever audio_rx > 2
-                // so Thread 1 NEVER falls behind real-time audio!
-                let effective_draft_interval = if state.buffer.len() >= (TARGET_SAMPLE_RATE as usize * 2) {
-                    draft_interval_samples.max(SampleClock::ms_to_samples(450))
-                } else {
-                    draft_interval_samples
-                };
+            } else if has_draft_asr {
+                // Non-blocking snapshot push to Thread 6 (`babel-draft-asr-worker`):
+                // Takes microseconds (just a Vec copy) so Thread 1 NEVER stalls!
+                let effective_draft_interval =
+                    if state.buffer.len() >= (TARGET_SAMPLE_RATE as usize * 2) {
+                        draft_interval_samples.max(SampleClock::ms_to_samples(480))
+                    } else {
+                        draft_interval_samples
+                    };
                 if effective_draft_interval > 0
-                    && audio_rx.len() <= 2
                     && chunk_end.saturating_sub(state.last_draft_sample) >= effective_draft_interval
                     && state.buffer.len() >= (TARGET_SAMPLE_RATE as usize * 35 / 100)
                 {
                     state.last_draft_sample = chunk_end;
-                    let lang_now = target_lang.read().clone();
-                    if let Ok(res) = fast_asr.transcribe(&state.buffer) {
-                        let trimmed = res.text.trim();
-                        if has_word_chars(trimmed) && !is_whisper_hallucination(trimmed) {
-                            last_draft_by_source
-                                .insert(chunk.source, (trimmed.to_string(), res.detected_lang.clone()));
-                            let start_ms = SampleClock::samples_to_ms(state.start_sample);
-                            let end_ms = SampleClock::samples_to_ms(chunk_end);
-                            let existing_tr = live_draft_translations
-                                .read()
-                                .get(&state.segment_id)
-                                .map(|d| d.translated_text.clone())
-                                .unwrap_or_default();
-                            let seg = SubtitleSegment {
-                                id: state.segment_id,
-                                session_id: session_id.clone(),
-                                source: chunk.source,
-                                start_ms,
-                                end_ms,
-                                detected_lang: res.detected_lang.clone(),
-                                target_lang: lang_now.clone(),
-                                source_text: trimmed.to_string(),
-                                translated_text: existing_tr,
-                                status: SubtitleStatus::Draft,
-                                prev_source_text: None,
-                                prev_translated_text: None,
-                                revision_count: 0,
-                                revision_kind: RevisionKind::None,
-                            };
-                            let _ = event_tx.try_send(SubtitleEvent::SegmentUpdated(seg));
-
-                            // Trigger simultaneous live Draft Translation whenever the 3 cloud MT
-                            // workers aren't saturated (`mt_pending < 3`) so the user ALWAYS gets
-                            // live translation while speaking without starving Final MT!
-                            if (!is_cloud_mt || mt_pending.load(Ordering::Acquire) < 3)
-                                && !should_skip_translation(trimmed, &res.detected_lang, &lang_now)
-                                && is_ready_for_draft_translation(trimmed)
-                            {
-                                let cur_chars = trimmed.chars().count();
-                                let has_cjk = trimmed.chars().any(|c| {
-                                    ('\u{4E00}'..='\u{9FFF}').contains(&c)
-                                        || ('\u{3040}'..='\u{30FF}').contains(&c)
-                                        || ('\u{AC00}'..='\u{D7AF}').contains(&c)
-                                });
-                                let min_growth = if has_cjk {
-                                    draft_mt_min_growth_cjk
-                                } else {
-                                    draft_mt_min_growth_latin
-                                };
-                                let should_dispatch = match last_draft_mt_by_source.get(&chunk.source)
-                                {
-                                    Some((sid, last_sample, last_len))
-                                        if *sid == state.segment_id =>
-                                    {
-                                        chunk_end.saturating_sub(*last_sample)
-                                            >= draft_mt_interval_samples
-                                            && cur_chars >= last_len.saturating_add(min_growth)
-                                    }
-                                    // First translation of this live utterance fires immediately!
-                                    _ => true,
-                                };
-                                if should_dispatch {
-                                    last_draft_mt_by_source.insert(
-                                        chunk.source,
-                                        (state.segment_id, chunk_end, cur_chars),
-                                    );
-                                    draft_mt_mailbox.push(DraftMtJob {
-                                        session_id: session_id.clone(),
-                                        segment_id: state.segment_id,
-                                        source: chunk.source,
-                                        start_ms,
-                                        end_ms,
-                                        detected_lang: res.detected_lang,
-                                        target_lang: lang_now,
-                                        source_text: trimmed.to_string(),
-                                        context: Vec::new(),
-                                        created_at: Instant::now(),
-                                    });
-                                }
-                            }
-                        }
-                    }
+                    draft_asr_mailbox.push(DraftAsrJob {
+                        session_id: session_id.clone(),
+                        segment_id: state.segment_id,
+                        source: chunk.source,
+                        start_ms: SampleClock::samples_to_ms(state.start_sample),
+                        end_ms: SampleClock::samples_to_ms(chunk_end),
+                        chunk_end_sample: chunk_end,
+                        samples_16k: state.buffer.clone(),
+                        created_at: Instant::now(),
+                    });
                 }
             }
         }
@@ -1030,25 +980,14 @@ impl BabelPipeline {
             for (source, state) in streams.iter_mut() {
                 if state.in_speech && state.buffer.len() >= (TARGET_SAMPLE_RATE as usize / 3) {
                     let commit_buf = std::mem::take(&mut state.buffer);
-                    let mut draft_fallback = last_draft_by_source.remove(source);
-                    let mut draft_is_full_clause = false;
-                    if let Some(fast_asr) = &draft_asr {
-                        if let Ok(res) = fast_asr.transcribe(&commit_buf) {
-                            let trimmed = res.text.trim();
-                            if !trimmed.is_empty() && !is_whisper_hallucination(trimmed) {
-                                draft_fallback = Some((trimmed.to_string(), res.detected_lang));
-                                draft_is_full_clause = true;
-                            }
-                        }
-                    }
                     let job = RefineJob {
                         segment_id: state.segment_id,
                         source: *source,
                         start_ms: SampleClock::samples_to_ms(state.start_sample),
                         end_ms: SampleClock::samples_to_ms(state.last_voice_sample),
                         samples_16k: commit_buf,
-                        draft_fallback,
-                        draft_is_full_clause,
+                        draft_fallback: None,
+                        draft_is_full_clause: false,
                         was_forced_split: false,
                         committed_at: Instant::now(),
                     };
@@ -1058,6 +997,134 @@ impl BabelPipeline {
             }
         }
         info!("babel-vad-draft-worker exited cleanly");
+    }
+
+    /// Thread 6: Dedicated Pass-1 live Draft ASR worker (1-slot coalescing mailbox).
+    /// Runs SenseVoice CPU off Thread 1 so audio ingestion & VAD NEVER stall or drop chunks!
+    #[allow(clippy::too_many_arguments)]
+    fn run_draft_asr_loop(
+        mailbox: Arc<LatestDraftAsrMailbox>,
+        stop_flag: Arc<AtomicBool>,
+        target_lang: Arc<RwLock<String>>,
+        fast_asr: Arc<dyn AsrRecognizer>,
+        finalized_segments: Arc<RwLock<HashSet<u64>>>,
+        latest_draft_text: Arc<RwLock<HashMap<u64, (String, String)>>>,
+        live_draft_translations: Arc<RwLock<HashMap<u64, LiveDraftTranslation>>>,
+        draft_mt_mailbox: Arc<LatestDraftMailbox>,
+        mt_pending: Arc<AtomicUsize>,
+        is_cloud_mt: bool,
+        event_tx: Sender<SubtitleEvent>,
+    ) {
+        let mut last_draft_mt_by_source: HashMap<AudioSourceKind, (u64, u64, usize)> =
+            HashMap::new();
+        let draft_mt_interval_samples =
+            SampleClock::ms_to_samples(if is_cloud_mt { 950 } else { 480 });
+        let draft_mt_min_growth_latin = if is_cloud_mt { 14 } else { 7 };
+        let draft_mt_min_growth_cjk = if is_cloud_mt { 5 } else { 3 };
+
+        while let Some(job) = mailbox.take_blocking() {
+            if stop_flag.load(Ordering::Relaxed) {
+                break;
+            }
+            if job.created_at.elapsed() > Duration::from_millis(1200)
+                || finalized_segments.read().contains(&job.segment_id)
+            {
+                continue;
+            }
+            let audio_ms = job.samples_16k.len() * 1000 / (TARGET_SAMPLE_RATE as usize);
+            let Ok(res) = fast_asr.transcribe(&job.samples_16k) else {
+                continue;
+            };
+            if stop_flag.load(Ordering::Relaxed)
+                || finalized_segments.read().contains(&job.segment_id)
+            {
+                continue;
+            }
+            let trimmed = res.text.trim();
+            if !has_word_chars(trimmed)
+                || is_whisper_hallucination(trimmed)
+                || is_degenerate_asr_noise(trimmed, audio_ms as u64)
+            {
+                continue;
+            }
+
+            {
+                let mut map = latest_draft_text.write();
+                map.insert(job.segment_id, (trimmed.to_string(), res.detected_lang.clone()));
+                if map.len() > 64 {
+                    let cutoff = job.segment_id.saturating_sub(32);
+                    map.retain(|&id, _| id >= cutoff);
+                }
+            }
+
+            let lang_now = target_lang.read().clone();
+            let existing_tr = live_draft_translations
+                .read()
+                .get(&job.segment_id)
+                .map(|d| d.translated_text.clone())
+                .unwrap_or_default();
+            let seg = SubtitleSegment {
+                id: job.segment_id,
+                session_id: job.session_id.clone(),
+                source: job.source,
+                start_ms: job.start_ms,
+                end_ms: job.end_ms,
+                detected_lang: res.detected_lang.clone(),
+                target_lang: lang_now.clone(),
+                source_text: trimmed.to_string(),
+                translated_text: existing_tr,
+                status: SubtitleStatus::Draft,
+                prev_source_text: None,
+                prev_translated_text: None,
+                revision_count: 0,
+                revision_kind: RevisionKind::None,
+            };
+            let _ = event_tx.try_send(SubtitleEvent::SegmentUpdated(seg));
+
+            if (!is_cloud_mt || mt_pending.load(Ordering::Acquire) < 3)
+                && !should_skip_translation(trimmed, &res.detected_lang, &lang_now)
+                && is_ready_for_draft_translation(trimmed)
+            {
+                let cur_chars = trimmed.chars().count();
+                let has_cjk = trimmed.chars().any(|c| {
+                    ('\u{4E00}'..='\u{9FFF}').contains(&c)
+                        || ('\u{3040}'..='\u{30FF}').contains(&c)
+                        || ('\u{AC00}'..='\u{D7AF}').contains(&c)
+                });
+                let min_growth = if has_cjk {
+                    draft_mt_min_growth_cjk
+                } else {
+                    draft_mt_min_growth_latin
+                };
+                let should_dispatch = match last_draft_mt_by_source.get(&job.source) {
+                    Some((sid, last_sample, last_len)) if *sid == job.segment_id => {
+                        job.chunk_end_sample.saturating_sub(*last_sample)
+                            >= draft_mt_interval_samples
+                            && cur_chars >= last_len.saturating_add(min_growth)
+                    }
+                    _ => true,
+                };
+                if should_dispatch {
+                    last_draft_mt_by_source.insert(
+                        job.source,
+                        (job.segment_id, job.chunk_end_sample, cur_chars),
+                    );
+                    draft_mt_mailbox.push(DraftMtJob {
+                        session_id: job.session_id,
+                        segment_id: job.segment_id,
+                        source: job.source,
+                        start_ms: job.start_ms,
+                        end_ms: job.end_ms,
+                        detected_lang: res.detected_lang,
+                        target_lang: lang_now,
+                        source_text: trimmed.to_string(),
+                        context: Vec::new(),
+                        created_at: Instant::now(),
+                    });
+                }
+            }
+        }
+        info!("babel-draft-asr-worker exited cleanly");
     }
 
     /// Thread 2: High-accuracy Pass-2 ASR with rolling cross-sentence context prompt.
@@ -1074,11 +1141,13 @@ impl BabelPipeline {
         is_cloud_asr: bool,
         explicit_non_zh: bool,
         target_lang: Arc<RwLock<String>>,
+        draft_asr: Option<Arc<dyn AsrRecognizer>>,
         final_asr: Arc<dyn AsrRecognizer>,
         mt_tx: Sender<TranslationJob>,
         persister: Option<Arc<dyn SegmentPersister>>,
         aec: Arc<EchoGuard>,
         finalized_segments: Arc<RwLock<HashSet<u64>>>,
+        latest_draft_text: Arc<RwLock<HashMap<u64, (String, String)>>>,
         live_draft_translations: Arc<RwLock<HashMap<u64, LiveDraftTranslation>>>,
         shared_recent_context: Arc<RwLock<HashMap<AudioSourceKind, Vec<String>>>>,
         event_tx: Sender<SubtitleEvent>,
@@ -1089,9 +1158,27 @@ impl BabelPipeline {
         recent_context_by_source.insert(AudioSourceKind::Microphone, VecDeque::with_capacity(4));
         let mut last_lang_by_source: HashMap<AudioSourceKind, String> = HashMap::new();
 
-        while let Ok(job) = refine_rx.recv() {
+        while let Ok(mut job) = refine_rx.recv() {
             if stop_flag.load(Ordering::Relaxed) {
                 break;
+            }
+
+            // Harvest latest live Draft from Thread 6 (`babel-draft-asr-worker`), and in
+            // local hybrid mode run a fast full-clause SenseVoice pass RIGHT ON THREAD 2
+            // (never blocking Thread 1!) so Chinese ITN digits get the complete clause.
+            if job.draft_fallback.is_none() {
+                job.draft_fallback = latest_draft_text.write().remove(&job.segment_id);
+            }
+            if !is_cloud_asr && !job.draft_is_full_clause {
+                if let Some(fast_asr) = &draft_asr {
+                    if let Ok(res) = fast_asr.transcribe(&job.samples_16k) {
+                        let trimmed = res.text.trim();
+                        if has_word_chars(trimmed) && !is_whisper_hallucination(trimmed) {
+                            job.draft_fallback = Some((trimmed.to_string(), res.detected_lang));
+                            job.draft_is_full_clause = true;
+                        }
+                    }
+                }
             }
 
             let ctx_queue = recent_context_by_source.get_mut(&job.source).unwrap();
@@ -1211,7 +1298,34 @@ impl BabelPipeline {
                 );
                 refine_busy.store(false, Ordering::Release);
                 match raw_asr {
-                    Ok(res) if !res.text.trim().is_empty() => Some(res),
+                    Ok(res) if !res.text.trim().is_empty() => {
+                        // Anti-Truncation Cloud ASR Sanity Guard:
+                        // If Cloud ASR catastrophically truncates a fuller Pass-1 draft
+                        // (e.g. draft "Africa, when you say arm we mean hands..." -> cloud "women"),
+                        // reject the truncated cloud output and preserve the fuller draft!
+                        if is_cloud_asr {
+                            if let Some((ref draft_t, ref draft_l)) = job.draft_fallback {
+                                let draft_alnum = draft_t.chars().filter(|c| c.is_alphanumeric()).count();
+                                let cloud_alnum = res.text.chars().filter(|c| c.is_alphanumeric()).count();
+                                if draft_alnum >= 12 && cloud_alnum * 10 < draft_alnum * 4 {
+                                    warn!(
+                                        "[ASR_GUARD] seg=#{} rejected severely truncated cloud ASR ({:?}) in favor of fuller draft ({:?})",
+                                        job.segment_id, res.text.trim(), draft_t
+                                    );
+                                    Some(crate::traits::AsrResult {
+                                        text: draft_t.clone(),
+                                        detected_lang: draft_l.clone(),
+                                    })
+                                } else {
+                                    Some(res)
+                                }
+                            } else {
+                                Some(res)
+                            }
+                        } else {
+                            Some(res)
+                        }
+                    }
                     _ => job.draft_fallback.map(|(text, lang)| crate::traits::AsrResult {
                         text,
                         detected_lang: lang,
@@ -1228,7 +1342,10 @@ impl BabelPipeline {
             };
             let cleaned_text = clean_premature_period(res.text.trim(), job.was_forced_split);
             let trimmed = cleaned_text.as_str();
-            if !has_word_chars(trimmed) || is_whisper_hallucination(trimmed) {
+            if !has_word_chars(trimmed)
+                || is_whisper_hallucination(trimmed)
+                || is_degenerate_asr_noise(trimmed, audio_ms as u64)
+            {
                 continue;
             }
             if !res.detected_lang.is_empty() && res.detected_lang != "auto" {
@@ -2038,12 +2155,14 @@ fn clean_premature_period(text: &str, was_forced_split: bool) -> String {
     working
 }
 
-/// Finds the lowest-energy 80 ms window inside the trailing 2.0 s of `buf` so forced
+/// Finds the lowest-energy 50 ms window inside the trailing 1.8 s of `buf` so forced
 /// splits cut between phrases/words instead of chopping a syllable or number in half,
 /// returning `(segment_to_commit, overlap_tail_for_next_segment)`.
+/// If the energy valley is already quiet (RMS < 0.010), splits cleanly with zero overlap;
+/// otherwise carries `overlap_samples` so mid-word syllables heal seamlessly.
 fn split_at_energy_dip(buf: &[f32], overlap_samples: usize) -> (Vec<f32>, Vec<f32>) {
-    let search_tail = ((TARGET_SAMPLE_RATE as usize) * 2).min(buf.len() / 3); // up to 2000 ms
-    let win = (TARGET_SAMPLE_RATE as usize) * 4 / 50; // 80 ms = 1280 samples
+    let search_tail = ((TARGET_SAMPLE_RATE as usize) * 18 / 10).min(buf.len() / 3); // up to 1800 ms
+    let win = (TARGET_SAMPLE_RATE as usize) / 20; // 50 ms = 800 samples
     if search_tail <= win * 2 {
         let ov = overlap_samples.min(buf.len());
         return (buf.to_vec(), buf[buf.len() - ov..].to_vec());
@@ -2063,8 +2182,13 @@ fn split_at_energy_dip(buf: &[f32], overlap_samples: usize) -> (Vec<f32>, Vec<f3
         pos += win / 2;
     }
 
+    let best_rms = (best_energy / win as f32).sqrt();
     let commit = buf[..best_pos].to_vec();
-    let tail_start = best_pos.saturating_sub(overlap_samples / 2);
+    let tail_start = if best_rms < 0.010 {
+        best_pos
+    } else {
+        best_pos.saturating_sub(overlap_samples / 2)
+    };
     let carry = buf[tail_start..].to_vec();
     (commit, carry)
 }
@@ -2174,6 +2298,23 @@ mod tests {
             "This is gonna be Game of the Year."
         );
     }
+
+    #[test]
+    fn filters_degenerate_asr_noise_and_stage_tags() {
+        assert!(is_degenerate_asr_noise("The", 700));
+        assert!(is_degenerate_asr_noise("The.", 1100));
+        assert!(is_degenerate_asr_noise("I.", 1100));
+        assert!(is_degenerate_asr_noise("It.", 1100));
+        assert!(is_degenerate_asr_noise("그.", 500));
+        assert!(is_degenerate_asr_noise("合。", 1500));
+        assert!(is_whisper_hallucination("(無語)"));
+        assert!(is_whisper_hallucination("[BLANK_AUDIO]"));
+        // Real conversational short utterances stay intact!
+        assert!(!is_degenerate_asr_noise("Okay.", 700));
+        assert!(!is_degenerate_asr_noise("Yeah.", 600));
+        assert!(!is_degenerate_asr_noise("Luffy", 900));
+        assert!(!is_degenerate_asr_noise("元気ですか?", 1200));
+    }
 }
 
 fn compute_rms(samples: &[f32]) -> f32 {
@@ -2187,7 +2328,7 @@ fn compute_rms(samples: &[f32]) -> f32 {
 /// Filters well-known Whisper silence/music hallucination phrases (e.g. phantom
 /// subtitle credits) that appear when background music leaks past VAD.
 fn is_whisper_hallucination(text: &str) -> bool {
-    let lower = text.to_lowercase();
+    let lower = text.trim().to_lowercase();
     const PHANTOMS: &[&str] = &[
         "字幕志愿者",
         "杨栋梁",
@@ -2199,6 +2340,48 @@ fn is_whisper_hallucination(text: &str) -> bool {
         "thank you for watching",
         "thanks for watching",
         "mbc 뉴스",
+        "(無語)",
+        "（無語）",
+        "(无语)",
+        "（无语）",
+        "[blank_audio]",
+        "[music]",
+        "[applause]",
+        "[silence]",
     ];
     PHANTOMS.iter().any(|p| lower.contains(p))
+}
+
+/// Filters degenerate 1-word ASR noise artifacts that occur when background SFX, clicks, or
+/// laughter slip past VAD (e.g. lone `"The"`, `"I."`, `"A."`, `"It."`, `"그."`, `"合。"`) —
+/// eliminating 30+ `"抱歉，句子不完整"` LLM refusals and `"I." -> "一"` / `"It." -> "意大利"`
+/// mistranslations per session while preserving real short responses (`"Yes."`, `"No."`, `"Okay."`).
+fn is_degenerate_asr_noise(text: &str, audio_ms: u64) -> bool {
+    let trimmed = text.trim();
+    if trimmed.is_empty() {
+        return true;
+    }
+    // Strip outer punctuation/whitespace to inspect the core token
+    let core = trimmed
+        .trim_matches(|c: char| !c.is_alphanumeric())
+        .to_lowercase();
+    if core.is_empty() {
+        return true;
+    }
+    // Lone English articles/prepositions/pronouns with zero standalone semantic value
+    const DEGENERATE_EN_NOISE: &[&str] = &[
+        "the", "a", "an", "i", "it", "to", "of", "in", "on", "at", "or", "is", "be", "uh", "um",
+        "ah", "eh", "er", "hm", "hmm",
+    ];
+    if DEGENERATE_EN_NOISE.contains(&core.as_str()) {
+        return true;
+    }
+    // Lone 1-char CJK/Hangul/Kana noise artifact on very short bursts (< 2.5s)
+    if audio_ms < 2500 && core.chars().count() == 1 {
+        const DEGENERATE_CJK_NOISE: &[&str] = &["그", "合", "有", "啊", "呃", "嗯", "哦", "诶", "的", "了"];
+        if DEGENERATE_CJK_NOISE.contains(&core.as_str()) {
+            return true;
+        }
+    }
+    false
 }

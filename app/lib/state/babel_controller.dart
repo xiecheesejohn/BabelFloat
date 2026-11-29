@@ -26,6 +26,21 @@ class BabelAppController extends ChangeNotifier {
   bool recordAudio = true;
   bool enableAec = true;
 
+  // App UI display language ('zh' | 'en')
+  String appLanguage = 'zh';
+  bool get isEnglish => appLanguage == 'en';
+  String t(String zh, String en) => isEnglish ? en : zh;
+
+  void setAppLanguage(String lang) {
+    final normalized = lang == 'en' ? 'en' : 'zh';
+    if (appLanguage == normalized) return;
+    appLanguage = normalized;
+    notifyListeners();
+    _saveSettings();
+  }
+
+  void toggleAppLanguage() => setAppLanguage(isEnglish ? 'zh' : 'en');
+
   // Audio & Language settings
   AudioCaptureMode captureMode = AudioCaptureMode.systemAndMicrophone;
   String sourceLang = 'auto';
@@ -110,7 +125,10 @@ class BabelAppController extends ChangeNotifier {
       refreshMicrophones();
       refreshSessions();
     } else {
-      lastNotice = '未加载到 libbabel_bridge 动态库（请先编译 rust/crates/babel-bridge）';
+      lastNotice = t(
+        '未加载到 libbabel_bridge 动态库（请先编译 rust/crates/babel-bridge）',
+        'libbabel_bridge dynamic library not found (build rust/crates/babel-bridge first).',
+      );
     }
 
     initialized = true;
@@ -124,6 +142,7 @@ class BabelAppController extends ChangeNotifier {
       if (!_settingsFile.existsSync()) return;
       final raw = await _settingsFile.readAsString();
       final map = jsonDecode(raw) as Map<String, dynamic>;
+      appLanguage = (map['app_language'] as String?) == 'en' ? 'en' : 'zh';
       sourceLang = map['source_lang'] as String? ?? 'auto';
       targetLang = map['target_lang'] as String? ?? 'zh';
       captureMode =
@@ -171,6 +190,7 @@ class BabelAppController extends ChangeNotifier {
     if (dataDir.isEmpty) return;
     try {
       final payload = {
+        'app_language': appLanguage,
         'source_lang': sourceLang,
         'target_lang': targetLang,
         'capture_mode': captureMode.wire,
@@ -274,14 +294,21 @@ class BabelAppController extends ChangeNotifier {
       (p) => p.id == id,
       orElse: () => providers.first,
     );
+    final label = target.localizedName(isEnglish);
     if (!target.isConfigured) {
-      lastNotice = '「${target.name}」尚未填好接口地址、模型或 API Key，请先配置完成后再启用';
+      lastNotice = t(
+        '「$label」尚未填好接口地址、模型或 API Key，请先配置完成后再启用',
+        '"$label" is missing Base URL, model ID, or API Key. Please complete configuration first.',
+      );
       editingProviderId = id;
       notifyListeners();
       return;
     }
     activeProviderId = id;
-    lastNotice = '已切换生效引擎：${target.name}（${target.badgeLabel}）';
+    lastNotice = t(
+      '已切换生效引擎：$label（${target.badgeLabelFor(false)}）',
+      'Active engine switched to $label (${target.badgeLabelFor(true)})',
+    );
     notifyListeners();
     _saveSettings();
   }
@@ -319,7 +346,7 @@ class BabelAppController extends ChangeNotifier {
     final id = 'custom_${DateTime.now().millisecondsSinceEpoch}';
     final profile = ProviderProfile(
       id: id,
-      name: name.trim().isEmpty ? '自定义模型' : name.trim(),
+      name: name.trim().isEmpty ? t('自定义模型', 'Custom Provider') : name.trim(),
       providerWire: 'custom',
       isLocalEngine: false,
       isBuiltIn: false,
@@ -351,26 +378,28 @@ class BabelAppController extends ChangeNotifier {
     final p = editingProvider;
     if (p.isLocalEngine) {
       cloudTestStatus = hasAsrModel && hasMtModel
-          ? '本地离线模型已全部就绪'
-          : '部分本地模型尚未下载，请在下方按需下载';
+          ? t('本地离线模型已全部就绪', 'All local offline models are ready')
+          : t('部分本地模型尚未下载，请在下方按需下载', 'Some local models are missing. Download below if needed.');
       notifyListeners();
       return;
     }
     testingCloud = true;
-    cloudTestStatus = '正在测试连通性与首字延迟...';
+    cloudTestStatus = t('正在测试连通性与首字延迟...', 'Testing connectivity & TTFT latency...');
     notifyListeners();
     try {
       final cfg = p.toRustCloudJson();
       final res = await Future<Map<String, dynamic>>(() => _ffi!.testCloud(cfg));
       if (res['ok'] == true && res['data'] is Map<String, dynamic>) {
         final d = res['data'] as Map<String, dynamic>;
-        cloudTestStatus =
-            '连通成功 · ${d['latency_ms']} ms · 示例译文：${d['sample_output']}';
+        cloudTestStatus = t(
+          '连通成功 · ${d['latency_ms']} ms · 示例译文：${d['sample_output']}',
+          'Connected · ${d['latency_ms']} ms · Sample: ${d['sample_output']}',
+        );
       } else {
-        cloudTestStatus = '连接失败：${res['error']}';
+        cloudTestStatus = t('连接失败：${res['error']}', 'Connection failed: ${res['error']}');
       }
     } catch (e) {
-      cloudTestStatus = '测试异常：$e';
+      cloudTestStatus = t('测试异常：$e', 'Test error: $e');
     } finally {
       testingCloud = false;
       notifyListeners();
@@ -394,19 +423,19 @@ class BabelAppController extends ChangeNotifier {
     downloadingModels = true;
     _cancelDownload = false;
     downloadProgress = 0.0;
-    downloadStatus = '准备下载本地模型...';
+    downloadStatus = t('准备下载本地模型...', 'Preparing local model download...');
     notifyListeners();
 
     final hfHost =
         useMirrorDownload ? 'https://hf-mirror.com' : 'https://huggingface.co';
     final tasks = <(String label, String url, String relPath)>[
       (
-        'Silero VAD v5 (静音检测)',
+        t('Silero VAD v5 (静音检测)', 'Silero VAD v5 (Voice Activity)'),
         'https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/silero_vad.onnx',
         'silero_vad.onnx',
       ),
       (
-        'SenseVoice 词表',
+        t('SenseVoice 词表', 'SenseVoice Tokens'),
         '$hfHost/csukuangfj/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-2024-07-17/resolve/main/tokens.txt',
         p.join('sense-voice', 'tokens.txt'),
       ),
@@ -417,7 +446,7 @@ class BabelAppController extends ChangeNotifier {
       ),
       if (includeMtModel)
         (
-          '腾讯 HY-MT1.5-1.8B 离线翻译 (~1.1 GB)',
+          t('腾讯 HY-MT1.5-1.8B 离线翻译 (~1.1 GB)', 'Tencent HY-MT1.5-1.8B Local MT (~1.1 GB)'),
           '$hfHost/tencent/HY-MT1.5-1.8B-GGUF/resolve/main/HY-MT1.5-1.8B-Q4_K_M.gguf',
           p.join('translator', 'HY-MT1.5-1.8B-Q4_K_M.gguf'),
         ),
@@ -427,20 +456,20 @@ class BabelAppController extends ChangeNotifier {
     try {
       for (var idx = 0; idx < tasks.length; idx++) {
         if (_cancelDownload) {
-          downloadStatus = '已取消下载';
+          downloadStatus = t('已取消下载', 'Download cancelled');
           break;
         }
         final (label, url, relPath) = tasks[idx];
         final dst = File(p.join(modelsDir, relPath));
         if (dst.existsSync() && dst.lengthSync() > 0) {
           downloadProgress = (idx + 1) / tasks.length;
-          downloadStatus = '已存在，跳过：$label';
+          downloadStatus = t('已存在，跳过：$label', 'Already present, skipped: $label');
           notifyListeners();
           continue;
         }
         await dst.parent.create(recursive: true);
         final part = File('${dst.path}.part');
-        downloadStatus = '正在下载 (${idx + 1}/${tasks.length})：$label';
+        downloadStatus = t('正在下载 (${idx + 1}/${tasks.length})：$label', 'Downloading (${idx + 1}/${tasks.length}): $label');
         notifyListeners();
 
         final req = await client.getUrl(Uri.parse(url));
@@ -468,7 +497,10 @@ class BabelAppController extends ChangeNotifier {
             final mb = (received / (1024 * 1024)).toStringAsFixed(1);
             final totalMb =
                 total > 0 ? '/${(total / (1024 * 1024)).toStringAsFixed(1)} MB' : ' MB';
-            downloadStatus = '下载中 (${idx + 1}/${tasks.length}) $label · $mb$totalMb';
+            downloadStatus = t(
+              '下载中 (${idx + 1}/${tasks.length}) $label · $mb$totalMb',
+              'Downloading (${idx + 1}/${tasks.length}) $label · $mb$totalMb',
+            );
             notifyListeners();
           }
         }
@@ -480,11 +512,14 @@ class BabelAppController extends ChangeNotifier {
       }
       if (!_cancelDownload) {
         downloadProgress = 1.0;
-        downloadStatus = '模型下载完成，可立即离线使用！';
-        lastNotice = '本地模型已下载就绪';
+        downloadStatus = t('模型下载完成，可立即离线使用！', 'Models downloaded and ready for offline use!');
+        lastNotice = t('本地模型已下载就绪', 'Local models ready');
       }
     } catch (e) {
-      downloadStatus = '下载失败：$e（可切换国内/国际镜像后重试）';
+      downloadStatus = t(
+        '下载失败：$e（可切换国内/国际镜像后重试）',
+        'Download failed: $e (try toggling mirror and retry)',
+      );
     } finally {
       client.close(force: true);
       downloadingModels = false;
@@ -536,7 +571,7 @@ class BabelAppController extends ChangeNotifier {
   Future<void> refineSessionTranslations(String sessionId) async {
     if (_ffi == null || refiningSession) return;
     refiningSession = true;
-    lastNotice = '正在结合上下文润色整场会话译文...';
+    lastNotice = t('正在结合上下文润色整场会话译文...', 'Refining session translations with context...');
     notifyListeners();
     try {
       final req = {
@@ -549,9 +584,9 @@ class BabelAppController extends ChangeNotifier {
           await Future<Map<String, dynamic>>(() => _ffi!.refineSessionTranslations(req));
       if (res['ok'] == true && res['data'] is Map<String, dynamic>) {
         final cnt = (res['data'] as Map<String, dynamic>)['revised_count'] ?? 0;
-        lastNotice = '全文润色完成，共优化 $cnt 句译文';
+        lastNotice = t('全文润色完成，共优化 $cnt 句译文', 'Refinement complete: updated $cnt translation(s)');
       } else {
-        lastNotice = '润色失败：${res['error']}';
+        lastNotice = t('润色失败：${res['error']}', 'Refinement failed: ${res['error']}');
       }
     } finally {
       refiningSession = false;
@@ -635,19 +670,26 @@ class BabelAppController extends ChangeNotifier {
 
   Future<void> startCapture() async {
     if (_ffi == null) {
-      lastNotice = '原生引擎尚未加载';
+      lastNotice = t('原生引擎尚未加载', 'Native engine not loaded');
       notifyListeners();
       return;
     }
 
     final active = activeProvider;
+    final activeLabel = active.localizedName(isEnglish);
     if (!active.isLocalEngine && !active.isConfigured) {
-      lastNotice = '当前所选模型「${active.name}」尚未配置完成，请前往「模型与设置」填写 API Key';
+      lastNotice = t(
+        '当前所选模型「$activeLabel」尚未配置完成，请前往「模型与设置」填写 API Key',
+        'Active provider "$activeLabel" is not configured yet. Enter API Key in Settings.',
+      );
       notifyListeners();
       return;
     }
     if (active.isLocalEngine && !hasAsrModel && !hasMtModel) {
-      lastNotice = '尚未检测到本地模型，请在「模型与设置」一键下载模型，或切换至云端 API';
+      lastNotice = t(
+        '尚未检测到本地模型，请在「模型与设置」一键下载模型，或切换至云端 API',
+        'No local models detected. Download models in Settings or switch to a Cloud API.',
+      );
       notifyListeners();
       return;
     }
@@ -696,7 +738,7 @@ class BabelAppController extends ChangeNotifier {
             androidOverlayRunning = true;
           }
         } catch (e) {
-          lastNotice = '系统音频权限提示：$e';
+          lastNotice = t('系统音频权限提示：$e', 'System audio permission notice: $e');
         }
       }
 
@@ -707,7 +749,7 @@ class BabelAppController extends ChangeNotifier {
       );
       refreshSessions();
     } else {
-      lastNotice = '启动失败：${res['error']}';
+      lastNotice = t('启动失败：${res['error']}', 'Failed to start: ${res['error']}');
     }
     notifyListeners();
   }
@@ -785,7 +827,7 @@ class BabelAppController extends ChangeNotifier {
     final trLines = <String>[];
     for (final s in visible) {
       if (showOriginal || s.translatedText.isEmpty) {
-        srcLines.add('[${s.source.labelZh}] ${s.sourceText}');
+        srcLines.add('[${s.source.label(isEnglish)}] ${s.sourceText}');
       }
       if (s.translatedText.isNotEmpty) {
         trLines.add(s.translatedText);
@@ -797,6 +839,140 @@ class BabelAppController extends ChangeNotifier {
       'fontSize': fontSize,
       'opacity': overlayOpacity,
     }).catchError((_) {});
+  }
+
+  // ---- Direct Copy (Translations / Bilingual / SRT / VTT / MD / TXT) ----
+
+  String _formatTs(int ms, String sep) {
+    final clamped = ms < 0 ? 0 : ms;
+    final h = (clamped ~/ 3600000).toString().padLeft(2, '0');
+    final m = ((clamped % 3600000) ~/ 60000).toString().padLeft(2, '0');
+    final s = ((clamped % 60000) ~/ 1000).toString().padLeft(2, '0');
+    final rem = (clamped % 1000).toString().padLeft(3, '0');
+    return '$h:$m:$s$sep$rem';
+  }
+
+  String _formatExportBody(
+    SubtitleSegment seg,
+    ExportSubtitleTrack track,
+    bool includeSourceTag,
+  ) {
+    final prefix = includeSourceTag ? '[${seg.source.label(isEnglish)}] ' : '';
+    final src = seg.sourceText.trim();
+    final tr = seg.translatedText.trim();
+    final same = tr.isEmpty || tr == src;
+    switch (track) {
+      case ExportSubtitleTrack.bilingualTranslatedFirst:
+        return same ? '$prefix$src' : '$prefix$tr\n$src';
+      case ExportSubtitleTrack.bilingualSourceFirst:
+        return same ? '$prefix$src' : '$prefix$src\n$tr';
+      case ExportSubtitleTrack.translatedOnly:
+        return same ? '$prefix$src' : '$prefix$tr';
+      case ExportSubtitleTrack.sourceOnly:
+        return '$prefix$src';
+    }
+  }
+
+  String formatSubtitlesForCopy(
+    List<SubtitleSegment> segs, {
+    required String mode, // 'translations' | 'bilingual' | 'originals' | 'formatted'
+    ExportSubtitleFormat format = ExportSubtitleFormat.srt,
+    ExportSubtitleTrack track = ExportSubtitleTrack.bilingualTranslatedFirst,
+    bool includeSourceTag = true,
+  }) {
+    if (mode == 'translations') {
+      return segs
+          .map((s) {
+            final tr = s.translatedText.trim();
+            return tr.isEmpty ? s.sourceText.trim() : tr;
+          })
+          .where((l) => l.isNotEmpty)
+          .join('\n');
+    }
+    if (mode == 'originals') {
+      return segs
+          .map((s) => s.sourceText.trim())
+          .where((l) => l.isNotEmpty)
+          .join('\n');
+    }
+    if (mode == 'bilingual') {
+      return segs.map((s) {
+        final hasTr =
+            s.translatedText.trim().isNotEmpty && s.translatedText != s.sourceText;
+        final badge = s.source.label(isEnglish);
+        return hasTr
+            ? '[${s.formattedTime}] [$badge] ${s.sourceText}\n${s.translatedText}'
+            : '[${s.formattedTime}] [$badge] ${s.sourceText}';
+      }).join('\n\n');
+    }
+    switch (format) {
+      case ExportSubtitleFormat.srt:
+        return List.generate(segs.length, (i) {
+          final seg = segs[i];
+          final start = _formatTs(seg.startMs, ',');
+          final end = _formatTs(
+              seg.endMs > seg.startMs + 100 ? seg.endMs : seg.startMs + 100,
+              ',');
+          return '${i + 1}\n$start --> $end\n${_formatExportBody(seg, track, includeSourceTag)}';
+        }).join('\n\n');
+      case ExportSubtitleFormat.vtt:
+        final body = segs.map((seg) {
+          final start = _formatTs(seg.startMs, '.');
+          final end = _formatTs(
+              seg.endMs > seg.startMs + 100 ? seg.endMs : seg.startMs + 100,
+              '.');
+          return '$start --> $end\n${_formatExportBody(seg, track, includeSourceTag)}';
+        }).join('\n\n');
+        return 'WEBVTT\n\n$body';
+      case ExportSubtitleFormat.markdown:
+        final header = t('# BabelFloat 字幕导出\n\n', '# BabelFloat Subtitles\n\n');
+        final rows = segs.map((seg) {
+          final body = _formatExportBody(seg, track, includeSourceTag)
+              .replaceAll('\n', '  \n  ');
+          return '- **`[${seg.formattedTime}]`** $body';
+        }).join('\n');
+        return '$header$rows';
+      case ExportSubtitleFormat.txt:
+        return segs.map((seg) {
+          final body = _formatExportBody(seg, track, includeSourceTag)
+              .replaceAll('\n', ' | ');
+          return '[${seg.formattedTime}] $body';
+        }).join('\n');
+    }
+  }
+
+  Future<void> copySegments(
+    List<SubtitleSegment> segs, {
+    required String mode,
+    ExportSubtitleFormat format = ExportSubtitleFormat.srt,
+    ExportSubtitleTrack track = ExportSubtitleTrack.bilingualTranslatedFirst,
+    bool includeSourceTag = true,
+  }) async {
+    if (segs.isEmpty) {
+      lastNotice = t('当前没有可复制的字幕内容', 'No subtitles available to copy');
+      notifyListeners();
+      return;
+    }
+    final payload = formatSubtitlesForCopy(
+      segs,
+      mode: mode,
+      format: format,
+      track: track,
+      includeSourceTag: includeSourceTag,
+    );
+    await Clipboard.setData(ClipboardData(text: payload));
+    final n = segs.length;
+    if (mode == 'translations') {
+      lastNotice = t('已复制全部译文（$n 条）', 'Copied $n translation(s)');
+    } else if (mode == 'originals') {
+      lastNotice = t('已复制全部原文（$n 条）', 'Copied $n original line(s)');
+    } else if (mode == 'bilingual') {
+      lastNotice = t('已复制双语字幕（$n 条）', 'Copied $n bilingual subtitle(s)');
+    } else {
+      final tag = format.ext.toUpperCase();
+      lastNotice = t('已复制 $tag 字幕内容（$n 条）', 'Copied $tag subtitle text ($n cue(s))');
+    }
+    notifyListeners();
   }
 
   // ---- Export & Diagnostic Logs ----
@@ -818,11 +994,11 @@ class BabelAppController extends ChangeNotifier {
       'dst_path': dst,
     });
     if (res['ok'] == true) {
-      lastNotice = '字幕已导出：$dst';
+      lastNotice = t('字幕已导出：$dst', 'Subtitles exported: $dst');
       notifyListeners();
       return dst;
     }
-    lastNotice = '导出字幕失败：${res['error']}';
+    lastNotice = t('导出字幕失败：${res['error']}', 'Subtitle export failed: ${res['error']}');
     notifyListeners();
     return null;
   }
@@ -833,11 +1009,11 @@ class BabelAppController extends ChangeNotifier {
     final dst = p.join(exportDir.path, 'BabelFloat_$sessionId.wav');
     final res = _ffi!.exportRecording(sessionId, dst);
     if (res['ok'] == true) {
-      lastNotice = '录音已导出：$dst';
+      lastNotice = t('录音已导出：$dst', 'Audio exported: $dst');
       notifyListeners();
       return dst;
     }
-    lastNotice = '导出录音失败：${res['error']}';
+    lastNotice = t('导出录音失败：${res['error']}', 'Audio export failed: ${res['error']}');
     notifyListeners();
     return null;
   }
@@ -845,7 +1021,12 @@ class BabelAppController extends ChangeNotifier {
   Future<String> readDiagnosticLogTail({int maxLines = 80}) async {
     final path = logFilePath ?? p.join(dataDir, 'logs', 'babelfloat.log');
     final file = File(path);
-    if (!file.existsSync()) return '暂无诊断日志（开始一次识别后会自动记录）';
+    if (!file.existsSync()) {
+      return t(
+        '暂无诊断日志（开始一次识别后会自动记录）',
+        'No diagnostic log yet (recorded automatically once capture starts).',
+      );
+    }
     final lines = await file.readAsLines();
     final start = lines.length > maxLines ? lines.length - maxLines : 0;
     return lines.sublist(start).join('\n');
@@ -890,7 +1071,7 @@ class BabelAppController extends ChangeNotifier {
         _pushCaptionToAndroidOverlay();
       }
     } catch (e) {
-      lastNotice = '请先授予悬浮窗权限：$e';
+      lastNotice = t('请先授予悬浮窗权限：$e', 'Grant floating overlay permission first: $e');
     }
     notifyListeners();
   }

@@ -113,7 +113,7 @@ class _MainShellState extends State<MainShell> {
                           color: activeColor.withValues(alpha: 0.38)),
                     ),
                     child: Text(
-                      '当前：${active.badgeLabel} · ${active.name}',
+                      '${c.t('当前：', 'Active: ')}${active.badgeLabelFor(c.isEnglish)} · ${active.localizedName(c.isEnglish)}',
                       overflow: TextOverflow.ellipsis,
                       style: TextStyle(
                         fontSize: 11.5,
@@ -126,15 +126,53 @@ class _MainShellState extends State<MainShell> {
               ],
             ),
             actions: [
+              // Instant 1-click ZH / EN interface language switcher
+              Tooltip(
+                message: c.t('切换界面语言 (中文 / English)', 'Switch UI Language (中文 / English)'),
+                child: InkWell(
+                  key: const Key('ui_language_toggle'),
+                  borderRadius: BorderRadius.circular(10),
+                  onTap: c.toggleAppLanguage,
+                  child: Container(
+                    padding:
+                        const EdgeInsets.symmetric(horizontal: 8, vertical: 5),
+                    decoration: BoxDecoration(
+                      color: Colors.white.withValues(alpha: 0.08),
+                      borderRadius: BorderRadius.circular(10),
+                      border: Border.all(
+                          color: Colors.white.withValues(alpha: 0.14)),
+                    ),
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        const Icon(Icons.language_rounded,
+                            size: 14, color: Color(0xFF38BDF8)),
+                        const SizedBox(width: 4),
+                        Text(
+                          c.isEnglish ? 'EN' : '中文',
+                          style: const TextStyle(
+                            fontSize: 11.5,
+                            fontWeight: FontWeight.w600,
+                            color: Colors.white,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              ),
+              const SizedBox(width: 4),
               if (!Platform.isAndroid)
                 IconButton(
-                  tooltip: '独立置顶悬浮窗模式',
+                  tooltip: c.t('独立置顶悬浮窗模式', 'Floating Overlay Mode'),
                   onPressed: c.toggleStandaloneOverlayMode,
                   icon: const Icon(Icons.picture_in_picture_alt_rounded),
                 )
               else
                 IconButton(
-                  tooltip: c.androidOverlayRunning ? '关闭全局悬浮窗' : '开启全局悬浮窗',
+                  tooltip: c.androidOverlayRunning
+                      ? c.t('关闭全局悬浮窗', 'Close Global Overlay')
+                      : c.t('开启全局悬浮窗', 'Open Global Overlay'),
                   onPressed: c.toggleAndroidFloatingOverlay,
                   icon: Icon(
                     Icons.picture_in_picture_alt_rounded,
@@ -155,7 +193,9 @@ class _MainShellState extends State<MainShell> {
                 icon: Icon(c.engineRunning
                     ? Icons.stop_rounded
                     : Icons.play_arrow_rounded),
-                label: Text(c.engineRunning ? '停止识别' : '开始实时字幕'),
+                label: Text(c.engineRunning
+                    ? c.t('停止识别', 'Stop')
+                    : c.t('开始实时字幕', 'Start Subtitles')),
               ),
               const SizedBox(width: 12),
             ],
@@ -207,21 +247,21 @@ class _MainShellState extends State<MainShell> {
               setState(() => _tabIndex = i);
               if (i == 1) c.refreshSessions();
             },
-            destinations: const [
+            destinations: [
               NavigationDestination(
-                icon: Icon(Icons.closed_caption_outlined),
-                selectedIcon: Icon(Icons.closed_caption_rounded),
-                label: '实时字幕',
+                icon: const Icon(Icons.closed_caption_outlined),
+                selectedIcon: const Icon(Icons.closed_caption_rounded),
+                label: c.t('实时字幕', 'Live'),
               ),
               NavigationDestination(
-                icon: Icon(Icons.history_rounded),
-                selectedIcon: Icon(Icons.history_edu_rounded),
-                label: '历史与导出',
+                icon: const Icon(Icons.history_rounded),
+                selectedIcon: const Icon(Icons.history_edu_rounded),
+                label: c.t('历史与导出', 'History'),
               ),
               NavigationDestination(
-                icon: Icon(Icons.tune_outlined),
-                selectedIcon: Icon(Icons.tune_rounded),
-                label: '模型与设置',
+                icon: const Icon(Icons.tune_outlined),
+                selectedIcon: const Icon(Icons.tune_rounded),
+                label: c.t('模型与设置', 'Settings'),
               ),
             ],
           ),
@@ -241,9 +281,48 @@ class _MainShellState extends State<MainShell> {
         Center(
           child: OppoOverlayCard(controller: c, maxWidth: 720),
         ),
-        const SizedBox(height: 18),
+        const SizedBox(height: 10),
+        Center(
+          child: Wrap(
+            spacing: 8,
+            runSpacing: 8,
+            children: [
+              OutlinedButton.icon(
+                onPressed: c.liveSegments.isEmpty
+                    ? null
+                    : () => c.copySegments(c.liveSegments, mode: 'translations'),
+                icon: const Icon(Icons.copy_rounded, size: 15),
+                label: Text(c.t('复制译文', 'Copy Trans')),
+              ),
+              OutlinedButton.icon(
+                onPressed: c.liveSegments.isEmpty
+                    ? null
+                    : () => c.copySegments(c.liveSegments, mode: 'bilingual'),
+                icon: const Icon(Icons.translate_rounded, size: 15),
+                label: Text(c.t('复制双语', 'Copy Bilingual')),
+              ),
+              OutlinedButton.icon(
+                onPressed: c.liveSegments.isEmpty
+                    ? null
+                    : () => c.copySegments(
+                          c.liveSegments,
+                          mode: 'formatted',
+                          format: _exportFormat,
+                          track: _exportTrack,
+                          includeSourceTag: _includeSourceTag,
+                        ),
+                icon: const Icon(Icons.subtitles_outlined, size: 15),
+                label: Text(c.t(
+                  '复制 ${_exportFormat.ext.toUpperCase()}',
+                  'Copy ${_exportFormat.ext.toUpperCase()}',
+                )),
+              ),
+            ],
+          ),
+        ),
+        const SizedBox(height: 14),
         _SectionCard(
-          title: '语种与音频采集源',
+          title: c.t('语种与音频采集源', 'Language & Audio Capture'),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
@@ -256,17 +335,28 @@ class _MainShellState extends State<MainShell> {
                   Row(
                     mainAxisSize: MainAxisSize.min,
                     children: [
-                      const Text('源语言：',
-                          style: TextStyle(color: Colors.white70, fontSize: 13)),
+                      Text(c.t('源语言：', 'Source: '),
+                          style: const TextStyle(
+                              color: Colors.white70, fontSize: 13)),
                       DropdownButton<String>(
                         value: c.sourceLang,
                         dropdownColor: const Color(0xFF1B202A),
-                        items: const [
-                          DropdownMenuItem(value: 'auto', child: Text('自动识别')),
-                          DropdownMenuItem(value: 'en', child: Text('英语 (EN)')),
-                          DropdownMenuItem(value: 'ja', child: Text('日语 (JA)')),
-                          DropdownMenuItem(value: 'ko', child: Text('韩语 (KO)')),
-                          DropdownMenuItem(value: 'zh', child: Text('中文 (ZH)')),
+                        items: [
+                          DropdownMenuItem(
+                              value: 'auto',
+                              child: Text(c.t('自动识别', 'Auto Detect'))),
+                          DropdownMenuItem(
+                              value: 'en',
+                              child: Text(c.t('英语 (EN)', 'English (EN)'))),
+                          DropdownMenuItem(
+                              value: 'ja',
+                              child: Text(c.t('日语 (JA)', 'Japanese (JA)'))),
+                          DropdownMenuItem(
+                              value: 'ko',
+                              child: Text(c.t('韩语 (KO)', 'Korean (KO)'))),
+                          DropdownMenuItem(
+                              value: 'zh',
+                              child: Text(c.t('中文 (ZH)', 'Chinese (ZH)'))),
                         ],
                         onChanged: (v) {
                           if (v != null) c.setSourceLang(v);
@@ -277,8 +367,9 @@ class _MainShellState extends State<MainShell> {
                   Row(
                     mainAxisSize: MainAxisSize.min,
                     children: [
-                      const Text('目标译文：',
-                          style: TextStyle(color: Colors.white70, fontSize: 13)),
+                      Text(c.t('目标译文：', 'Target: '),
+                          style: const TextStyle(
+                              color: Colors.white70, fontSize: 13)),
                       DropdownButton<String>(
                         value: c.targetLang,
                         dropdownColor: const Color(0xFF1B202A),
@@ -303,7 +394,7 @@ class _MainShellState extends State<MainShell> {
                     .map(
                       (m) => ButtonSegment<AudioCaptureMode>(
                         value: m,
-                        label: Text(m.labelZh),
+                        label: Text(m.label(c.isEnglish)),
                       ),
                     )
                     .toList(),
@@ -315,11 +406,13 @@ class _MainShellState extends State<MainShell> {
               if (!Platform.isAndroid) ...[
                 Row(
                   children: [
-                    const Text('麦克风设备：',
-                        style: TextStyle(color: Colors.white70, fontSize: 13)),
+                    Text(c.t('麦克风设备：', 'Microphone: '),
+                        style: const TextStyle(
+                            color: Colors.white70, fontSize: 13)),
                     const SizedBox(width: 10),
                     Expanded(
                       child: DropdownButtonFormField<String?>(
+                        isExpanded: true,
                         initialValue: c.selectedMicId,
                         dropdownColor: const Color(0xFF1B202A),
                         decoration: const InputDecoration(
@@ -327,15 +420,21 @@ class _MainShellState extends State<MainShell> {
                           border: OutlineInputBorder(),
                         ),
                         items: [
-                          const DropdownMenuItem<String?>(
+                          DropdownMenuItem<String?>(
                             value: null,
-                            child: Text('跟随系统默认麦克风（推荐）'),
+                            child: Text(
+                              c.t('跟随系统默认麦克风（推荐）',
+                                  'System Default Microphone (Recommended)'),
+                              overflow: TextOverflow.ellipsis,
+                            ),
                           ),
                           ...c.microphones.map(
                             (m) => DropdownMenuItem<String?>(
                               value: m.id,
                               child: Text(
-                                m.isDefault ? '${m.name} [系统默认]' : m.name,
+                                m.isDefault
+                                    ? '${m.name} [${c.t('系统默认', 'Default')}]'
+                                    : m.name,
                                 overflow: TextOverflow.ellipsis,
                               ),
                             ),
@@ -346,7 +445,7 @@ class _MainShellState extends State<MainShell> {
                     ),
                     const SizedBox(width: 6),
                     IconButton(
-                      tooltip: '刷新麦克风列表',
+                      tooltip: c.t('刷新麦克风列表', 'Refresh microphones'),
                       onPressed: c.refreshMicrophones,
                       icon: const Icon(Icons.refresh_rounded),
                     ),
@@ -359,7 +458,7 @@ class _MainShellState extends State<MainShell> {
                 children: [
                   Expanded(
                     child: _AudioLevelMeter(
-                      label: _systemAudioLabel(),
+                      label: _systemAudioLabel(c),
                       level: c.systemLevel,
                       color: const Color(0xFF38BDF8),
                     ),
@@ -367,7 +466,7 @@ class _MainShellState extends State<MainShell> {
                   const SizedBox(width: 16),
                   Expanded(
                     child: _AudioLevelMeter(
-                      label: '麦克风',
+                      label: c.t('麦克风', 'Microphone'),
                       level: c.micLevel,
                       color: const Color(0xFF34D399),
                     ),
@@ -377,19 +476,24 @@ class _MainShellState extends State<MainShell> {
               const SizedBox(height: 10),
               SwitchListTile(
                 contentPadding: EdgeInsets.zero,
-                title: const Text('同步录制音频（用于导出 WAV 录音）',
-                    style: TextStyle(fontSize: 13.5)),
-                subtitle: const Text(
-                  '与字幕共享 16kHz 采样时钟，导出的 SRT 字幕与录音毫秒级对齐',
-                  style: TextStyle(fontSize: 11.5, color: Colors.white54),
+                title: Text(
+                    c.t('同步录制音频（用于导出 WAV 录音）',
+                        'Record synchronized WAV audio'),
+                    style: const TextStyle(fontSize: 13.5)),
+                subtitle: Text(
+                  c.t('与字幕共享 16kHz 采样时钟，导出的 SRT 字幕与录音毫秒级对齐',
+                      'Shares a 16kHz clock so exported SRT captions align with WAV audio'),
+                  style: const TextStyle(fontSize: 11.5, color: Colors.white54),
                 ),
                 value: c.recordAudio,
                 onChanged: c.setRecordAudio,
               ),
               SwitchListTile(
                 contentPadding: EdgeInsets.zero,
-                title: const Text('回声消除（防扬声器外放串入麦克风）',
-                    style: TextStyle(fontSize: 13.5)),
+                title: Text(
+                    c.t('回声消除（防扬声器外放串入麦克风）',
+                        'Acoustic Echo Cancellation (AEC)'),
+                    style: const TextStyle(fontSize: 13.5)),
                 value: c.enableAec,
                 onChanged: c.setEnableAec,
               ),
@@ -400,11 +504,12 @@ class _MainShellState extends State<MainShell> {
     );
   }
 
-  String _systemAudioLabel() {
-    if (Platform.isWindows) return '系统声音 (WASAPI Loopback)';
-    if (Platform.isLinux) return '系统声音 (PulseAudio/PipeWire)';
-    if (Platform.isAndroid) return '系统声音 (MediaProjection)';
-    return '系统声音 (ScreenCaptureKit)';
+  String _systemAudioLabel(BabelAppController c) {
+    final prefix = c.t('系统声音', 'System Audio');
+    if (Platform.isWindows) return '$prefix (WASAPI Loopback)';
+    if (Platform.isLinux) return '$prefix (PulseAudio/PipeWire)';
+    if (Platform.isAndroid) return '$prefix (MediaProjection)';
+    return '$prefix (ScreenCaptureKit)';
   }
 
   // ===========================================================================
@@ -416,16 +521,17 @@ class _MainShellState extends State<MainShell> {
       padding: const EdgeInsets.all(18),
       children: [
         _SectionCard(
-          title: '搜索与字幕导出偏好',
+          title: c.t('搜索与字幕导出偏好', 'Search & Subtitle Export Preferences'),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               TextField(
-                decoration: const InputDecoration(
-                  hintText: '搜索历史字幕内容或会话标题...',
-                  prefixIcon: Icon(Icons.search_rounded),
+                decoration: InputDecoration(
+                  hintText: c.t('搜索历史字幕内容或会话标题...',
+                      'Search session titles or captions...'),
+                  prefixIcon: const Icon(Icons.search_rounded),
                   isDense: true,
-                  border: OutlineInputBorder(),
+                  border: const OutlineInputBorder(),
                 ),
                 onChanged: c.setHistorySearch,
               ),
@@ -439,8 +545,9 @@ class _MainShellState extends State<MainShell> {
                     value: _exportFormat,
                     dropdownColor: const Color(0xFF1B202A),
                     items: ExportSubtitleFormat.values
-                        .map((f) =>
-                            DropdownMenuItem(value: f, child: Text(f.label)))
+                        .map((f) => DropdownMenuItem(
+                            value: f,
+                            child: Text(f.localizedLabel(c.isEnglish))))
                         .toList(),
                     onChanged: (v) {
                       if (v != null) setState(() => _exportFormat = v);
@@ -450,15 +557,17 @@ class _MainShellState extends State<MainShell> {
                     value: _exportTrack,
                     dropdownColor: const Color(0xFF1B202A),
                     items: ExportSubtitleTrack.values
-                        .map((t) =>
-                            DropdownMenuItem(value: t, child: Text(t.label)))
+                        .map((t) => DropdownMenuItem(
+                            value: t,
+                            child: Text(t.localizedLabel(c.isEnglish))))
                         .toList(),
                     onChanged: (v) {
                       if (v != null) setState(() => _exportTrack = v);
                     },
                   ),
                   FilterChip(
-                    label: const Text('带音源标记 ([系统]/[我])'),
+                    label: Text(c.t('带音源标记 ([系统]/[我])',
+                        'Include source tag ([Sys]/[Me])')),
                     selected: _includeSourceTag,
                     onSelected: (v) => setState(() => _includeSourceTag = v),
                   ),
@@ -469,12 +578,13 @@ class _MainShellState extends State<MainShell> {
         ),
         const SizedBox(height: 14),
         if (c.sessions.isEmpty)
-          const Padding(
-            padding: EdgeInsets.all(40),
+          Padding(
+            padding: const EdgeInsets.all(40),
             child: Center(
               child: Text(
-                '暂无历史会话，开始一次实时字幕后会自动保存在这里',
-                style: TextStyle(color: Colors.white54),
+                c.t('暂无历史会话，开始一次实时字幕后会自动保存在这里',
+                    'No sessions yet. Start a live caption session and it will be saved here.'),
+                style: const TextStyle(color: Colors.white54),
               ),
             ),
           )
@@ -487,19 +597,62 @@ class _MainShellState extends State<MainShell> {
                 onTap: () => _showSessionDetailDialog(context, c, s),
                 title: Text(s.title),
                 subtitle: Text(
-                  '${s.captureMode.labelZh} · 时长 ${s.formattedDuration} · 目标语种 ${s.targetLang}',
+                  c.t(
+                    '${s.captureMode.labelZh} · 时长 ${s.formattedDuration} · 目标语种 ${s.targetLang}',
+                    '${s.captureMode.labelEn} · ${s.formattedDuration} · Target ${s.targetLang}',
+                  ),
                   style: const TextStyle(fontSize: 12, color: Colors.white54),
                 ),
                 trailing: Wrap(
                   spacing: 6,
                   children: [
                     IconButton(
-                      tooltip: '全文语境润色',
+                      tooltip: c.t('全文语境润色', 'Refine All with Context'),
                       onPressed: c.refiningSession
                           ? null
                           : () => c.refineSessionTranslations(s.id),
                       icon: const Icon(Icons.auto_fix_high_rounded,
                           size: 18, color: Color(0xFF38BDF8)),
+                    ),
+                    PopupMenuButton<String>(
+                      tooltip: c.t('直接复制译文或字幕内容', 'Copy translations or subtitle text'),
+                      color: const Color(0xFF1B202A),
+                      onSelected: (mode) {
+                        final segs = c.loadSessionSegments(s.id);
+                        c.copySegments(
+                          segs,
+                          mode: mode,
+                          format: _exportFormat,
+                          track: _exportTrack,
+                          includeSourceTag: _includeSourceTag,
+                        );
+                      },
+                      itemBuilder: (_) => [
+                        PopupMenuItem(
+                          value: 'translations',
+                          child: Text(c.t('复制全部译文', 'Copy Translations')),
+                        ),
+                        PopupMenuItem(
+                          value: 'bilingual',
+                          child: Text(c.t('复制双语全文', 'Copy Bilingual')),
+                        ),
+                        PopupMenuItem(
+                          value: 'originals',
+                          child: Text(c.t('复制全部原文', 'Copy Originals')),
+                        ),
+                        PopupMenuItem(
+                          value: 'formatted',
+                          child: Text(c.t(
+                            '复制 ${_exportFormat.ext.toUpperCase()} 字幕内容',
+                            'Copy ${_exportFormat.ext.toUpperCase()} Subtitle Text',
+                          )),
+                        ),
+                      ],
+                      child: OutlinedButton.icon(
+                        onPressed: null,
+                        icon: const Icon(Icons.copy_rounded, size: 15),
+                        label: Text(c.t('复制', 'Copy')),
+                      ),
                     ),
                     OutlinedButton.icon(
                       onPressed: () => c.exportSubtitles(
@@ -509,17 +662,17 @@ class _MainShellState extends State<MainShell> {
                         includeSourceTag: _includeSourceTag,
                       ),
                       icon: const Icon(Icons.subtitles_rounded, size: 15),
-                      label: const Text('导出'),
+                      label: Text(c.t('导出', 'Export')),
                     ),
                     if (s.audioPath != null)
                       IconButton(
-                        tooltip: '导出 WAV 录音',
+                        tooltip: c.t('导出 WAV 录音', 'Export WAV Audio'),
                         onPressed: () => c.exportRecording(s.id),
                         icon: const Icon(Icons.audio_file_rounded,
                             size: 18, color: Color(0xFF34D399)),
                       ),
                     IconButton(
-                      tooltip: '删除会话',
+                      tooltip: c.t('删除会话', 'Delete Session'),
                       onPressed: () => c.deleteSession(s.id),
                       icon: const Icon(Icons.delete_outline_rounded,
                           size: 18, color: Colors.white54),
@@ -548,7 +701,7 @@ class _MainShellState extends State<MainShell> {
           width: 580,
           height: 420,
           child: segs.isEmpty
-              ? const Center(child: Text('该会话暂无字幕记录'))
+              ? Center(child: Text(c.t('该会话暂无字幕记录', 'No captions recorded')))
               : ListView.separated(
                   itemCount: segs.length,
                   separatorBuilder: (_, __) =>
@@ -558,15 +711,15 @@ class _MainShellState extends State<MainShell> {
                     return Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
-                        Text(
-                          '[${seg.formattedTime} · ${seg.source.labelZh}] ${seg.sourceText}',
+                        SelectableText(
+                          '[${seg.formattedTime} · ${seg.source.label(c.isEnglish)}] ${seg.sourceText}',
                           style: const TextStyle(
                               fontSize: 12, color: Colors.white60),
                         ),
                         if (seg.translatedText.isNotEmpty)
                           Padding(
                             padding: const EdgeInsets.only(top: 3),
-                            child: Text(
+                            child: SelectableText(
                               seg.translatedText,
                               style: const TextStyle(
                                   fontSize: 14, color: Colors.white),
@@ -578,9 +731,39 @@ class _MainShellState extends State<MainShell> {
                 ),
         ),
         actions: [
+          TextButton.icon(
+            onPressed: segs.isEmpty
+                ? null
+                : () => c.copySegments(segs, mode: 'translations'),
+            icon: const Icon(Icons.copy_rounded, size: 15),
+            label: Text(c.t('复制译文', 'Copy Trans')),
+          ),
+          TextButton.icon(
+            onPressed: segs.isEmpty
+                ? null
+                : () => c.copySegments(segs, mode: 'bilingual'),
+            icon: const Icon(Icons.translate_rounded, size: 15),
+            label: Text(c.t('复制双语', 'Copy Bilingual')),
+          ),
+          TextButton.icon(
+            onPressed: segs.isEmpty
+                ? null
+                : () => c.copySegments(
+                      segs,
+                      mode: 'formatted',
+                      format: _exportFormat,
+                      track: _exportTrack,
+                      includeSourceTag: _includeSourceTag,
+                    ),
+            icon: const Icon(Icons.subtitles_outlined, size: 15),
+            label: Text(c.t(
+              '复制 ${_exportFormat.ext.toUpperCase()}',
+              'Copy ${_exportFormat.ext.toUpperCase()}',
+            )),
+          ),
           TextButton(
             onPressed: () => Navigator.of(ctx).pop(),
-            child: const Text('关闭'),
+            child: Text(c.t('关闭', 'Close')),
           ),
         ],
       ),
@@ -598,9 +781,37 @@ class _MainShellState extends State<MainShell> {
     return ListView(
       padding: const EdgeInsets.all(18),
       children: [
+        // 0. App Interface Language (ZH / EN)
+        _SectionCard(
+          title: c.t('界面语言 / Interface Language', 'Interface Language / 界面语言'),
+          child: Wrap(
+            spacing: 12,
+            runSpacing: 10,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            alignment: WrapAlignment.spaceBetween,
+            children: [
+              Text(
+                c.t('切换应用界面与悬浮窗显示语言（实时生效）',
+                    'Switch app interface and floating overlay language immediately'),
+                style: const TextStyle(fontSize: 12.5, color: Colors.white70),
+              ),
+              SegmentedButton<String>(
+                segments: const [
+                  ButtonSegment<String>(value: 'zh', label: Text('简体中文')),
+                  ButtonSegment<String>(value: 'en', label: Text('English')),
+                ],
+                selected: {c.appLanguage},
+                onSelectionChanged: (s) => c.setAppLanguage(s.first),
+              ),
+            ],
+          ),
+        ),
+        const SizedBox(height: 16),
+
         // 1. Separated Provider Configuration & Active Switching
         _SectionCard(
-          title: '推理引擎与自定义模型（单击浏览配置，点击「设为当前使用」才切换生效）',
+          title: c.t('推理引擎与自定义模型（单击浏览配置，点击「设为当前使用」才切换生效）',
+              'Inference Engines & Custom Models (click to edit; click "Activate" to switch)'),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
@@ -611,6 +822,7 @@ class _MainShellState extends State<MainShell> {
                   ...c.providers.map((p) {
                     final selected = p.id == editing.id;
                     final isActive = p.id == c.activeProviderId;
+                    final pName = p.localizedName(c.isEnglish);
                     return ChoiceChip(
                       selected: selected,
                       onSelected: (_) => c.selectEditingProvider(p.id),
@@ -626,13 +838,15 @@ class _MainShellState extends State<MainShell> {
                             : Colors.white70,
                       ),
                       label: Text(
-                        isActive ? '${p.name}（使用中）' : p.name,
+                        isActive
+                            ? c.t('$pName（使用中）', '$pName (Active)')
+                            : pName,
                       ),
                     );
                   }),
                   ActionChip(
                     avatar: const Icon(Icons.add_rounded, size: 16),
-                    label: const Text('新增自定义模型'),
+                    label: Text(c.t('新增自定义模型', 'Add Custom')),
                     onPressed: () => _showAddCustomProviderDialog(context, c),
                   ),
                 ],
@@ -652,14 +866,14 @@ class _MainShellState extends State<MainShell> {
                     Row(
                       children: [
                         Text(
-                          '${editing.name} · ${editing.badgeLabel}',
+                          '${editing.localizedName(c.isEnglish)} · ${editing.badgeLabelFor(c.isEnglish)}',
                           style: const TextStyle(
                               fontWeight: FontWeight.w600, fontSize: 14),
                         ),
                         const Spacer(),
                         if (!editing.isBuiltIn)
                           IconButton(
-                            tooltip: '删除此自定义配置',
+                            tooltip: c.t('删除此自定义配置', 'Delete custom provider'),
                             onPressed: () => c.deleteCustomProvider(editing.id),
                             icon: const Icon(Icons.delete_outline_rounded,
                                 size: 18, color: Colors.redAccent),
@@ -676,24 +890,31 @@ class _MainShellState extends State<MainShell> {
                           icon: Icon(isCurrentlyActive
                               ? Icons.check_rounded
                               : Icons.bolt_rounded),
-                          label: Text(isCurrentlyActive ? '当前已启用' : '设为当前使用'),
+                          label: Text(isCurrentlyActive
+                              ? c.t('当前已启用', 'Active Now')
+                              : c.t('设为当前使用', 'Activate')),
                         ),
                       ],
                     ),
                     const SizedBox(height: 12),
                     if (editing.isLocalEngine)
-                      const Text(
-                        '使用本机 Silero VAD + SenseVoice ONNX + HY-MT1.5 / Qwen2.5 GGUF 完全离线推理，无需 API Key。请确保下方本地模型已下载就绪。',
-                        style: TextStyle(fontSize: 12.5, color: Colors.white70),
+                      Text(
+                        c.t(
+                          '使用本机 Silero VAD + SenseVoice ONNX + HY-MT1.5 / Qwen2.5 GGUF 完全离线推理，无需 API Key。请确保下方本地模型已下载就绪。',
+                          'Runs 100% offline with local Silero VAD + SenseVoice ONNX + HY-MT1.5 / Qwen2.5 GGUF. No API key required — ensure local models are downloaded below.',
+                        ),
+                        style: const TextStyle(
+                            fontSize: 12.5, color: Colors.white70),
                       )
                     else ...[
                       TextField(
                         controller: _baseUrlCtrl,
-                        decoration: const InputDecoration(
-                          labelText: '接口地址 (Base URL，OpenAI 兼容)',
+                        decoration: InputDecoration(
+                          labelText: c.t('接口地址 (Base URL，OpenAI 兼容)',
+                              'Base URL (OpenAI-compatible)'),
                           hintText: 'https://api.siliconflow.cn/v1',
                           isDense: true,
-                          border: OutlineInputBorder(),
+                          border: const OutlineInputBorder(),
                         ),
                         onChanged: (v) => c.updateEditingProvider(baseUrl: v),
                       ),
@@ -703,7 +924,8 @@ class _MainShellState extends State<MainShell> {
                         obscureText: true,
                         decoration: InputDecoration(
                           labelText: editing.isLocalEndpoint
-                              ? 'API Key（本机 Ollama / LM Studio 可留空）'
+                              ? c.t('API Key（本机 Ollama / LM Studio 可留空）',
+                                  'API Key (optional for localhost Ollama / LM Studio)')
                               : 'API Key',
                           isDense: true,
                           border: const OutlineInputBorder(),
@@ -716,10 +938,10 @@ class _MainShellState extends State<MainShell> {
                           Expanded(
                             child: TextField(
                               controller: _mtModelCtrl,
-                              decoration: const InputDecoration(
-                                labelText: '翻译模型 ID (MT)',
+                              decoration: InputDecoration(
+                                labelText: c.t('翻译模型 ID (MT)', 'MT Model ID'),
                                 isDense: true,
-                                border: OutlineInputBorder(),
+                                border: const OutlineInputBorder(),
                               ),
                               onChanged: (v) =>
                                   c.updateEditingProvider(mtModel: v),
@@ -729,10 +951,11 @@ class _MainShellState extends State<MainShell> {
                           Expanded(
                             child: TextField(
                               controller: _asrModelCtrl,
-                              decoration: const InputDecoration(
-                                labelText: '语音识别模型 ID (ASR，可留空走本地)',
+                              decoration: InputDecoration(
+                                labelText: c.t('语音识别模型 ID (ASR，可留空走本地)',
+                                    'ASR Model ID (blank = local ASR)'),
                                 isDense: true,
-                                border: OutlineInputBorder(),
+                                border: const OutlineInputBorder(),
                               ),
                               onChanged: (v) =>
                                   c.updateEditingProvider(asrModel: v),
@@ -745,13 +968,15 @@ class _MainShellState extends State<MainShell> {
                         spacing: 14,
                         children: [
                           FilterChip(
-                            label: const Text('使用云端语音识别 (ASR)'),
+                            label: Text(
+                                c.t('使用云端语音识别 (ASR)', 'Use Cloud ASR')),
                             selected: editing.useCloudAsr,
                             onSelected: (v) =>
                                 c.updateEditingProvider(useCloudAsr: v),
                           ),
                           FilterChip(
-                            label: const Text('超时自动降级本地引擎'),
+                            label: Text(c.t('超时自动降级本地引擎',
+                                'Auto-fallback to local on timeout')),
                             selected: editing.fallbackToLocal,
                             onSelected: (v) =>
                                 c.updateEditingProvider(fallbackToLocal: v),
@@ -766,7 +991,9 @@ class _MainShellState extends State<MainShell> {
                                 c.testingCloud ? null : c.testEditingProvider,
                             icon: const Icon(Icons.network_check_rounded,
                                 size: 16),
-                            label: Text(c.testingCloud ? '测试中...' : '测试连通性与延迟'),
+                            label: Text(c.testingCloud
+                                ? c.t('测试中...', 'Testing...')
+                                : c.t('测试连通性与延迟', 'Test Connection')),
                           ),
                           const SizedBox(width: 12),
                           if (c.cloudTestStatus != null)
@@ -790,30 +1017,38 @@ class _MainShellState extends State<MainShell> {
 
         // 2. Lightweight On-Demand Local Model Manager
         _SectionCard(
-          title: '本地离线模型管理（按需下载 · 云端模式可跳过）',
+          title: c.t('本地离线模型管理（按需下载 · 云端模式可跳过）',
+              'Local Offline Models (On-Demand Download · Optional for Cloud Mode)'),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               _ModelStatusRow(
-                name: 'Silero VAD v5 (静音检测)',
+                name: c.t('Silero VAD v5 (静音检测)', 'Silero VAD v5 (Voice Activity)'),
                 ready: c.hasVadModel,
+                isEn: c.isEnglish,
                 detail: 'silero_vad.onnx (~0.6 MB)',
               ),
               _ModelStatusRow(
-                name: 'SenseVoice-Small int8 (中英日韩多语种本地 ASR)',
+                name: c.t('SenseVoice-Small int8 (中英日韩多语种本地 ASR)',
+                    'SenseVoice-Small int8 (Multilingual Local ASR)'),
                 ready: c.hasAsrModel,
+                isEn: c.isEnglish,
                 detail: 'sense-voice/model.int8.onnx (~230 MB)',
               ),
               _ModelStatusRow(
-                name: '腾讯 HY-MT1.5-1.8B (本地离线翻译 GGUF)',
+                name: c.t('腾讯 HY-MT1.5-1.8B (本地离线翻译 GGUF)',
+                    'Tencent HY-MT1.5-1.8B (Local Offline MT GGUF)'),
                 ready: c.hasMtModel,
+                isEn: c.isEnglish,
                 detail: 'translator/HY-MT1.5-1.8B-Q4_K_M.gguf (~1.1 GB)',
               ),
               const SizedBox(height: 8),
               SwitchListTile(
                 contentPadding: EdgeInsets.zero,
-                title: const Text('使用国内加速镜像（hf-mirror.com）',
-                    style: TextStyle(fontSize: 13)),
+                title: Text(
+                    c.t('使用国内加速镜像（hf-mirror.com）',
+                        'Use China acceleration mirror (hf-mirror.com)'),
+                    style: const TextStyle(fontSize: 13)),
                 value: c.useMirrorDownload,
                 onChanged: c.downloadingModels ? null : c.setUseMirrorDownload,
               ),
@@ -831,7 +1066,7 @@ class _MainShellState extends State<MainShell> {
                     ),
                     TextButton(
                       onPressed: c.cancelModelDownload,
-                      child: const Text('取消'),
+                      child: Text(c.t('取消', 'Cancel')),
                     ),
                   ],
                 ),
@@ -853,20 +1088,22 @@ class _MainShellState extends State<MainShell> {
                       onPressed: () =>
                           c.downloadLocalModels(includeMtModel: false),
                       icon: const Icon(Icons.download_rounded, size: 16),
-                      label: const Text('仅下载本地识别模型 (~230MB，配云端翻译)'),
+                      label: Text(c.t('仅下载本地识别模型 (~230MB，配云端翻译)',
+                          'Download Local ASR Only (~230 MB, pair with Cloud MT)')),
                     ),
                     OutlinedButton.icon(
                       onPressed: () =>
                           c.downloadLocalModels(includeMtModel: true),
                       icon: const Icon(Icons.cloud_download_rounded, size: 16),
-                      label: const Text('下载全套离线识别+翻译 (~1.3GB)'),
+                      label: Text(c.t('下载全套离线识别+翻译 (~1.3GB)',
+                          'Download Full Offline ASR + MT (~1.3 GB)')),
                     ),
                   ],
                 ),
               ],
               const SizedBox(height: 8),
               Text(
-                '模型目录：${c.modelsDir}',
+                '${c.t('模型目录：', 'Models directory: ')}${c.modelsDir}',
                 style: const TextStyle(fontSize: 11, color: Colors.white38),
               ),
             ],
@@ -876,7 +1113,8 @@ class _MainShellState extends State<MainShell> {
 
         // 3. Domain Hotwords & Translation Terminology Packs
         _SectionCard(
-          title: '专业词库与直播热梗翻译术语（单击勾选即生效）',
+          title: c.t('专业词库与直播热梗翻译术语（单击勾选即生效）',
+              'Domain Hotwords & Livestream Glossary Packs (click to toggle)'),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
@@ -886,7 +1124,7 @@ class _MainShellState extends State<MainShell> {
                 children: c.hotwordPresets.map((preset) {
                   final on = c.enabledHotwordPresets.contains(preset.id);
                   return FilterChip(
-                    label: Text(preset.nameZh),
+                    label: Text(preset.displayName(c.isEnglish)),
                     tooltip: preset.terms,
                     selected: on,
                     onSelected: (_) => c.toggleHotwordPreset(preset.id),
@@ -896,11 +1134,13 @@ class _MainShellState extends State<MainShell> {
               const SizedBox(height: 12),
               TextField(
                 controller: _customHotwordsCtrl,
-                decoration: const InputDecoration(
-                  labelText: '自定义热词（逗号分隔，提升专有名词与人名识别）',
-                  hintText: '例如：BabelFloat, SiliconFlow, 鹿儿岛',
+                decoration: InputDecoration(
+                  labelText: c.t('自定义热词（逗号分隔，提升专有名词与人名识别）',
+                      'Custom Hotwords (comma-separated, boosts proper nouns)'),
+                  hintText: c.t('例如：BabelFloat, SiliconFlow, 鹿儿岛',
+                      'e.g. BabelFloat, SiliconFlow, Kagoshima'),
                   isDense: true,
-                  border: OutlineInputBorder(),
+                  border: const OutlineInputBorder(),
                 ),
                 onChanged: c.setCustomHotwords,
               ),
@@ -911,19 +1151,21 @@ class _MainShellState extends State<MainShell> {
 
         // 4. Floating Overlay Appearance & Context Lines
         _SectionCard(
-          title: '悬浮窗外观与上下文行数',
+          title: c.t('悬浮窗外观与上下文行数', 'Floating Overlay Appearance & Context Lines'),
           child: Column(
             children: [
               Row(
                 children: [
-                  Text('同时显示句数（${c.subtitleContextLines} 句）'),
+                  Text(c.t('同时显示句数（${c.subtitleContextLines} 句）',
+                      'Context lines (${c.subtitleContextLines})')),
                   Expanded(
                     child: Slider(
                       value: c.subtitleContextLines.toDouble(),
                       min: 1,
                       max: 6,
                       divisions: 5,
-                      label: '${c.subtitleContextLines}句',
+                      label: c.t('${c.subtitleContextLines}句',
+                          '${c.subtitleContextLines}L'),
                       onChanged: (v) => c.setSubtitleContextLines(v.round()),
                     ),
                   ),
@@ -931,7 +1173,8 @@ class _MainShellState extends State<MainShell> {
               ),
               Row(
                 children: [
-                  Text('字体大小（${c.fontSize.round()} pt）'),
+                  Text(c.t('字体大小（${c.fontSize.round()} pt）',
+                      'Font size (${c.fontSize.round()} pt)')),
                   Expanded(
                     child: Slider(
                       value: c.fontSize,
@@ -946,7 +1189,8 @@ class _MainShellState extends State<MainShell> {
               ),
               Row(
                 children: [
-                  Text('背景不透明度（${(c.overlayOpacity * 100).round()}%）'),
+                  Text(c.t('背景不透明度（${(c.overlayOpacity * 100).round()}%）',
+                      'Background opacity (${(c.overlayOpacity * 100).round()}%)')),
                   Expanded(
                     child: Slider(
                       value: c.overlayOpacity,
@@ -964,7 +1208,7 @@ class _MainShellState extends State<MainShell> {
 
         // 5. Diagnostic Logging Card
         _SectionCard(
-          title: '运行诊断日志（延迟排查）',
+          title: c.t('运行诊断日志（延迟排查）', 'Diagnostic Log (Latency Profiling)'),
           child: Row(
             children: [
               Expanded(
@@ -983,7 +1227,8 @@ class _MainShellState extends State<MainShell> {
                     context: context,
                     builder: (ctx) => AlertDialog(
                       backgroundColor: const Color(0xFF14171D),
-                      title: const Text('最近诊断日志 (babelfloat.log)'),
+                      title: Text(c.t('最近诊断日志 (babelfloat.log)',
+                          'Recent Diagnostic Log (babelfloat.log)')),
                       content: SizedBox(
                         width: 640,
                         height: 400,
@@ -1001,14 +1246,14 @@ class _MainShellState extends State<MainShell> {
                       actions: [
                         TextButton(
                           onPressed: () => Navigator.of(ctx).pop(),
-                          child: const Text('关闭'),
+                          child: Text(c.t('关闭', 'Close')),
                         ),
                       ],
                     ),
                   );
                 },
                 icon: const Icon(Icons.article_outlined, size: 16),
-                label: const Text('查看最新日志'),
+                label: Text(c.t('查看最新日志', 'View Log')),
               ),
             ],
           ),
@@ -1029,7 +1274,8 @@ class _MainShellState extends State<MainShell> {
       context: context,
       builder: (ctx) => AlertDialog(
         backgroundColor: const Color(0xFF161A22),
-        title: const Text('新增自定义 OpenAI 兼容模型'),
+        title: Text(c.t('新增自定义 OpenAI 兼容模型',
+            'Add Custom OpenAI-Compatible Provider')),
         content: SizedBox(
           width: 440,
           child: Column(
@@ -1037,8 +1283,9 @@ class _MainShellState extends State<MainShell> {
             children: [
               TextField(
                 controller: nameCtrl,
-                decoration: const InputDecoration(
-                  labelText: '配置名称（如：公司网关 / OpenRouter / LM Studio）',
+                decoration: InputDecoration(
+                  labelText: c.t('配置名称（如：公司网关 / OpenRouter / LM Studio）',
+                      'Name (e.g. OpenRouter / LM Studio / Gateway)'),
                   isDense: true,
                 ),
               ),
@@ -1054,24 +1301,26 @@ class _MainShellState extends State<MainShell> {
               TextField(
                 controller: keyCtrl,
                 obscureText: true,
-                decoration: const InputDecoration(
-                  labelText: 'API Key（本机地址可留空）',
+                decoration: InputDecoration(
+                  labelText: c.t('API Key（本机地址可留空）',
+                      'API Key (optional for localhost)'),
                   isDense: true,
                 ),
               ),
               const SizedBox(height: 10),
               TextField(
                 controller: mtCtrl,
-                decoration: const InputDecoration(
-                  labelText: '翻译模型 ID (MT)',
+                decoration: InputDecoration(
+                  labelText: c.t('翻译模型 ID (MT)', 'Translation Model ID (MT)'),
                   isDense: true,
                 ),
               ),
               const SizedBox(height: 10),
               TextField(
                 controller: asrCtrl,
-                decoration: const InputDecoration(
-                  labelText: '语音识别模型 ID (ASR，可选，留空走本地)',
+                decoration: InputDecoration(
+                  labelText: c.t('语音识别模型 ID (ASR，可选，留空走本地)',
+                      'ASR Model ID (optional, blank = local)'),
                   isDense: true,
                 ),
               ),
@@ -1081,7 +1330,7 @@ class _MainShellState extends State<MainShell> {
         actions: [
           TextButton(
             onPressed: () => Navigator.of(ctx).pop(),
-            child: const Text('取消'),
+            child: Text(c.t('取消', 'Cancel')),
           ),
           FilledButton(
             onPressed: () {
@@ -1094,7 +1343,7 @@ class _MainShellState extends State<MainShell> {
               );
               Navigator.of(ctx).pop();
             },
-            child: const Text('添加'),
+            child: Text(c.t('添加', 'Add')),
           ),
         ],
       ),
@@ -1171,11 +1420,13 @@ class _ModelStatusRow extends StatelessWidget {
   const _ModelStatusRow({
     required this.name,
     required this.ready,
+    required this.isEn,
     required this.detail,
   });
 
   final String name;
   final bool ready;
+  final bool isEn;
   final String detail;
 
   @override
@@ -1191,7 +1442,7 @@ class _ModelStatusRow extends StatelessWidget {
       subtitle:
           Text(detail, style: const TextStyle(fontSize: 11, color: Colors.white54)),
       trailing: Text(
-        ready ? '已就绪' : '未下载',
+        ready ? (isEn ? 'Ready' : '已就绪') : (isEn ? 'Missing' : '未下载'),
         style: TextStyle(
           fontSize: 12,
           color: ready ? const Color(0xFF22C55E) : Colors.amber,

@@ -5,8 +5,9 @@ use std::ffi::{CStr, CString};
 use std::io::Cursor;
 use std::os::raw::{c_char, c_int, c_void};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tracing::{info, warn};
 
 /// Fast energy-based VAD fallback used only when `silero_vad.onnx` is missing.
@@ -508,6 +509,10 @@ pub struct SiliconFlowAsr {
     base_hotwords_prompt: String,
     agent: ureq::Agent,
     fallback: Option<Arc<dyn AsrRecognizer>>,
+    /// Circuit breaker: after 2 consecutive cloud timeouts/errors, bypass directly to
+    /// local fallback for 20s so a degraded cloud endpoint never causes 3.5s x N stalls!
+    consecutive_failures: AtomicUsize,
+    circuit_open_until: Mutex<Option<Instant>>,
 }
 
 impl SiliconFlowAsr {
@@ -578,6 +583,8 @@ impl SiliconFlowAsr {
             base_hotwords_prompt: base_hotwords_prompt.to_string(),
             agent,
             fallback,
+            consecutive_failures: AtomicUsize::new(0),
+            circuit_open_until: Mutex::new(None),
         }
     }
 
@@ -735,9 +742,27 @@ impl AsrRecognizer for SiliconFlowAsr {
         context_hint: Option<&str>,
         lang_hint: Option<&str>,
     ) -> Result<AsrResult> {
-        let t0 = std::time::Instant::now();
+        // Circuit breaker check: if cloud ASR recently failed consecutively and we have a
+        // local fallback, route directly to local fallback with 0ms network stall!
+        if self.fallback.is_some() {
+            let bypass = {
+                let guard = self.circuit_open_until.lock();
+                guard.map(|until| Instant::now() < until).unwrap_or(false)
+            };
+            if bypass {
+                if let Some(fb) = &self.fallback {
+                    return fb.transcribe_with_context(samples_16k, context_hint, lang_hint);
+                }
+            }
+        }
+
+        let t0 = Instant::now();
         match self.call_api(samples_16k, context_hint, lang_hint) {
-            Ok(res) if !res.text.is_empty() => Ok(res),
+            Ok(res) if !res.text.is_empty() => {
+                self.consecutive_failures.store(0, Ordering::Relaxed);
+                *self.circuit_open_until.lock() = None;
+                Ok(res)
+            }
             Ok(empty) => {
                 warn!(
                     "[CLOUD_ASR_EMPTY] provider={} model={} ms={} audio_ms={} fallback={}",
@@ -753,6 +778,14 @@ impl AsrRecognizer for SiliconFlowAsr {
                 Ok(empty)
             }
             Err(e) => {
+                let fails = self.consecutive_failures.fetch_add(1, Ordering::Relaxed) + 1;
+                if fails >= 2 && self.fallback.is_some() {
+                    *self.circuit_open_until.lock() = Some(Instant::now() + Duration::from_secs(20));
+                    warn!(
+                        "[CLOUD_ASR_CIRCUIT_OPEN] provider={} fails={} cooldown_s=20 -> routing to local fallback",
+                        self.provider, fails
+                    );
+                }
                 warn!(
                     "[CLOUD_ASR_ERR] provider={} model={} ms={} audio_ms={} fallback={} err={}",
                     self.provider,
@@ -816,8 +849,8 @@ fn strip_sensevoice_special_tokens(s: &str) -> String {
     }
     out.push_str(rest);
     // Strip SenseVoice audio-event / emotion emojis (BGM 🎼, applause 👏, laughter 😀, etc.)
-    // that SiliconFlow's FunAudioLLM/SenseVoiceSmall prepends to transcriptions.
-    let cleaned: String = out
+    // and non-speech parenthetical stage tags like `(無語)`, `(无语)`, `[Music]`, `[Applause]`.
+    let no_emoji: String = out
         .chars()
         .filter(|&c| {
             !matches!(
@@ -827,9 +860,19 @@ fn strip_sensevoice_special_tokens(s: &str) -> String {
                 | '\u{1F44F}' // 👏 applause
                 | '\u{1F922}' | '\u{1F927}' | '\u{1F92E}' // 🤢🤧🤮
                 | '\u{FE0F}' // emoji variation selector
+                | '♪' | '♫'
             )
         })
         .collect();
+    let mut cleaned = no_emoji;
+    for tag in [
+        "(無語)", "（無語）", "(无语)", "（无语）", "(笑声)", "（笑声）", "(笑)", "（笑）",
+        "(掌声)", "（掌声）", "(音乐)", "（音乐）", "(拍手)", "（拍手）", "(咳嗽)", "（咳嗽）",
+        "[Music]", "[music]", "(Music)", "(music)", "[Applause]", "(Applause)",
+        "[Laughter]", "(Laughter)", "[Silence]", "(Silence)", "[BLANK_AUDIO]",
+    ] {
+        cleaned = cleaned.replace(tag, "");
+    }
     cleaned.trim().to_string()
 }
 
