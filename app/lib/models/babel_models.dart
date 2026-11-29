@@ -84,6 +84,194 @@ class AudioDeviceInfo {
       );
 }
 
+class HotwordPresetInfo {
+  const HotwordPresetInfo({
+    required this.id,
+    required this.nameZh,
+    required this.terms,
+  });
+
+  final String id;
+  final String nameZh;
+  final String terms;
+
+  factory HotwordPresetInfo.fromJson(Map<String, dynamic> j) =>
+      HotwordPresetInfo(
+        id: j['id'] as String? ?? '',
+        nameZh: j['name_zh'] as String? ?? '',
+        terms: j['terms'] as String? ?? '',
+      );
+}
+
+/// Configurable inference provider (Local offline, SiliconFlow, Groq, DeepSeek,
+/// keyless local Ollama/LM Studio, or user-added custom OpenAI-compatible API).
+class ProviderProfile {
+  ProviderProfile({
+    required this.id,
+    required this.name,
+    required this.providerWire,
+    required this.isLocalEngine,
+    required this.isBuiltIn,
+    required this.baseUrl,
+    required this.apiKey,
+    required this.asrModel,
+    required this.mtModel,
+    required this.useCloudAsr,
+    required this.useCloudMt,
+    this.fallbackToLocal = true,
+  });
+
+  final String id;
+  String name;
+  String providerWire;
+  final bool isLocalEngine;
+  final bool isBuiltIn;
+  String baseUrl;
+  String apiKey;
+  String asrModel;
+  String mtModel;
+  bool useCloudAsr;
+  bool useCloudMt;
+  bool fallbackToLocal;
+
+  bool get isLocalEndpoint {
+    final lower = baseUrl.trim().toLowerCase();
+    return lower.startsWith('http://127.0.0.1') ||
+        lower.startsWith('http://localhost') ||
+        lower.startsWith('http://[::1]') ||
+        lower.startsWith('http://0.0.0.0') ||
+        lower.startsWith('http://192.168.') ||
+        lower.startsWith('http://10.');
+  }
+
+  bool get isConfigured {
+    if (isLocalEngine) return true;
+    if (baseUrl.trim().isEmpty || mtModel.trim().isEmpty) return false;
+    return isLocalEndpoint || apiKey.trim().isNotEmpty;
+  }
+
+  String get badgeLabel {
+    if (isLocalEngine) return '本地离线';
+    if (isLocalEndpoint) return '本机服务';
+    return '云端 API';
+  }
+
+  Map<String, dynamic> toRustCloudJson() {
+    if (isLocalEngine) {
+      return const {'enabled': false};
+    }
+    return {
+      'enabled': true,
+      'provider': providerWire,
+      'base_url': baseUrl.trim(),
+      'api_key': apiKey.trim(),
+      'asr_model': asrModel.trim(),
+      'mt_model': mtModel.trim(),
+      'use_cloud_asr': useCloudAsr && asrModel.trim().isNotEmpty,
+      'use_cloud_mt': useCloudMt && mtModel.trim().isNotEmpty,
+      'fallback_to_local': fallbackToLocal,
+    };
+  }
+
+  Map<String, dynamic> toJson() => {
+        'id': id,
+        'name': name,
+        'provider_wire': providerWire,
+        'is_local_engine': isLocalEngine,
+        'is_built_in': isBuiltIn,
+        'base_url': baseUrl,
+        'api_key': apiKey,
+        'asr_model': asrModel,
+        'mt_model': mtModel,
+        'use_cloud_asr': useCloudAsr,
+        'use_cloud_mt': useCloudMt,
+        'fallback_to_local': fallbackToLocal,
+      };
+
+  factory ProviderProfile.fromJson(Map<String, dynamic> j) => ProviderProfile(
+        id: j['id'] as String? ?? 'custom',
+        name: j['name'] as String? ?? '自定义模型',
+        providerWire: j['provider_wire'] as String? ?? 'custom',
+        isLocalEngine: j['is_local_engine'] as bool? ?? false,
+        isBuiltIn: j['is_built_in'] as bool? ?? false,
+        baseUrl: j['base_url'] as String? ?? '',
+        apiKey: j['api_key'] as String? ?? '',
+        asrModel: j['asr_model'] as String? ?? '',
+        mtModel: j['mt_model'] as String? ?? '',
+        useCloudAsr: j['use_cloud_asr'] as bool? ?? false,
+        useCloudMt: j['use_cloud_mt'] as bool? ?? true,
+        fallbackToLocal: j['fallback_to_local'] as bool? ?? true,
+      );
+
+  static List<ProviderProfile> defaults() => [
+        ProviderProfile(
+          id: 'local',
+          name: '本地离线',
+          providerWire: 'local',
+          isLocalEngine: true,
+          isBuiltIn: true,
+          baseUrl: '',
+          apiKey: '',
+          asrModel: 'SenseVoice-Small (ONNX)',
+          mtModel: 'HY-MT1.5-1.8B (GGUF)',
+          useCloudAsr: false,
+          useCloudMt: false,
+        ),
+        ProviderProfile(
+          id: 'siliconflow',
+          name: '硅基流动',
+          providerWire: 'siliconflow',
+          isLocalEngine: false,
+          isBuiltIn: true,
+          baseUrl: 'https://api.siliconflow.cn/v1',
+          apiKey: '',
+          asrModel: 'FunAudioLLM/SenseVoiceSmall',
+          mtModel: 'Qwen/Qwen2.5-7B-Instruct',
+          useCloudAsr: true,
+          useCloudMt: true,
+        ),
+        ProviderProfile(
+          id: 'groq',
+          name: 'Groq 极速',
+          providerWire: 'groq',
+          isLocalEngine: false,
+          isBuiltIn: true,
+          baseUrl: 'https://api.groq.com/openai/v1',
+          apiKey: '',
+          asrModel: 'whisper-large-v3-turbo',
+          mtModel: 'qwen/qwen3-32b',
+          useCloudAsr: true,
+          useCloudMt: true,
+        ),
+        ProviderProfile(
+          id: 'deepseek',
+          name: 'DeepSeek',
+          providerWire: 'custom',
+          isLocalEngine: false,
+          isBuiltIn: true,
+          baseUrl: 'https://api.deepseek.com/v1',
+          apiKey: '',
+          asrModel: '',
+          mtModel: 'deepseek-chat',
+          useCloudAsr: false,
+          useCloudMt: true,
+        ),
+        ProviderProfile(
+          id: 'ollama',
+          name: 'Ollama 本机',
+          providerWire: 'custom',
+          isLocalEngine: false,
+          isBuiltIn: true,
+          baseUrl: 'http://127.0.0.1:11434/v1',
+          apiKey: '',
+          asrModel: '',
+          mtModel: 'qwen2.5:7b',
+          useCloudAsr: false,
+          useCloudMt: true,
+        ),
+      ];
+}
+
 class SubtitleSegment {
   const SubtitleSegment({
     required this.id,

@@ -52,8 +52,12 @@ if [[ -f "$FRAMEWORKS/libsherpa-onnx-c-api.dylib" ]]; then
   install_name_tool -add_rpath "@loader_path" "$FRAMEWORKS/libsherpa-onnx-c-api.dylib" 2>/dev/null || true
 fi
 
-echo "=== 3. Bundling local models & AppIcon directly into .app Resources ==="
-rsync -a --delete "$ROOT/models/" "$RESOURCES/models/"
+echo "=== 3. Bundling local models (if present) & AppIcon into .app Resources ==="
+if [[ -d "$ROOT/models" ]]; then
+  rsync -a --delete "$ROOT/models/" "$RESOURCES/models/"
+else
+  echo "Skipping local models bundle (lightweight build — download on demand via scripts/fetch_models.py)"
+fi
 if [[ -f "$ROOT/assets/AppIcon.icns" ]]; then
   cp "$ROOT/assets/AppIcon.icns" "$RESOURCES/AppIcon.icns"
 fi
@@ -95,7 +99,7 @@ EOF
 #   3) Fall back to ad-hoc signature (-) if no certificate is installed
 SIGN_IDENTITY="${MACOS_SIGN_IDENTITY:-}"
 if [[ -z "$SIGN_IDENTITY" ]]; then
-  SIGN_IDENTITY="$(security find-certificate -c "BabelFloat Code Signing" -Z "$HOME/Library/Keychains/login.keychain-db" 2>/dev/null | awk '/SHA-1/ {print $3; exit}')"
+  SIGN_IDENTITY="$(security find-certificate -c "BabelFloat Code Signing" -Z "$HOME/Library/Keychains/login.keychain-db" 2>/dev/null | awk '/SHA-1/ {print $3; exit}' || true)"
 fi
 if [[ -z "$SIGN_IDENTITY" ]]; then
   SIGN_IDENTITY="-"

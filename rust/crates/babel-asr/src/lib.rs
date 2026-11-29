@@ -220,6 +220,7 @@ fn load_whisper_dylib() -> Result<libloading::Library> {
             candidates.push(dir.join("../Frameworks/libbabel_whisper.dylib"));
             candidates.push(dir.join("babel_whisper.dll"));
             candidates.push(dir.join("libbabel_whisper.so"));
+            candidates.push(dir.join("lib/libbabel_whisper.so"));
         }
     }
     candidates.push(PathBuf::from("target/release/libbabel_whisper.dylib"));

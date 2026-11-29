@@ -32,6 +32,6 @@ ureq = { version = "2.12", features = ["json"] }
 
 babel-core = { path = "crates/babel-core" }
 babel-audio = { path = "crates/babel-audio" }
-babel-asr = { path = "crates/babel-asr" }
-babel-mt = { path = "crates/babel-mt" }
+babel-asr = { path = "crates/babel-asr", default-features = false }
+babel-mt = { path = "crates/babel-mt", default-features = false }
 babel-storage = { path = "crates/babel-storage" }

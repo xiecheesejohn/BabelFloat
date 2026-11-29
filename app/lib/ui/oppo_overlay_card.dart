@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:io';
 import 'dart:ui';
 
 import 'package:flutter/material.dart';
@@ -10,20 +11,21 @@ import '../state/babel_controller.dart';
 /// OPPO ColorOS "实时字幕" inspired floating subtitle card.
 ///
 /// Features:
-/// - Translucent dark frosted rounded capsule/card
-/// - Tap/hover to reveal minimal control bar (auto-hides after 3.5s)
-/// - Compact 2-3 line live mode <-> expandable scrollable history mode
-/// - Dual-source speaker badges ([系统] / [我]) for simultaneous capture
-/// - Direct Copy / Export SRT / Export WAV shortcuts when expanded
+/// - Adjustable 1–6 live context lines (defaults to 2, never collapses to 1)
+/// - Always-accessible hover/tap control bar (stays visible while pointer hovers)
+/// - Active engine indicator badge (云端 API / 本机服务 / 本地离线)
+/// - Standalone always-on-top floating mode on Windows/Linux & system overlay on Android
 class OppoOverlayCard extends StatefulWidget {
   const OppoOverlayCard({
     super.key,
     required this.controller,
-    this.maxWidth = 560,
+    this.maxWidth = 640,
+    this.isStandaloneMode = false,
   });
 
   final BabelAppController controller;
   final double maxWidth;
+  final bool isStandaloneMode;
 
   @override
   State<OppoOverlayCard> createState() => _OppoOverlayCardState();
@@ -31,6 +33,7 @@ class OppoOverlayCard extends StatefulWidget {
 
 class _OppoOverlayCardState extends State<OppoOverlayCard> {
   bool _showToolbar = true;
+  bool _isHovering = false;
   Timer? _hideTimer;
   final ScrollController _scrollController = ScrollController();
 
@@ -50,7 +53,11 @@ class _OppoOverlayCardState extends State<OppoOverlayCard> {
   void _armAutoHide() {
     _hideTimer?.cancel();
     _hideTimer = Timer(const Duration(milliseconds: 3500), () {
-      if (mounted && widget.controller.engineRunning && !widget.controller.overlayExpanded) {
+      if (mounted &&
+          !_isHovering &&
+          widget.controller.engineRunning &&
+          !widget.controller.overlayExpanded &&
+          widget.isStandaloneMode) {
         setState(() => _showToolbar = false);
       }
     });
@@ -67,44 +74,68 @@ class _OppoOverlayCardState extends State<OppoOverlayCard> {
   Widget build(BuildContext context) {
     final c = widget.controller;
     final segments = c.liveSegments;
+    final visibleCount = c.overlayExpanded
+        ? segments.length
+        : segments.length.clamp(0, c.subtitleContextLines);
 
     if (segments.isNotEmpty) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (_scrollController.hasClients) {
           _scrollController.animateTo(
             _scrollController.position.maxScrollExtent,
-            duration: const Duration(milliseconds: 180),
+            duration: const Duration(milliseconds: 160),
             curve: Curves.easeOut,
           );
         }
       });
     }
 
+    final toolbarVisible = _showToolbar ||
+        _isHovering ||
+        c.overlayExpanded ||
+        !c.engineRunning ||
+        !widget.isStandaloneMode;
+
+    final double compactMaxHeight =
+        (c.subtitleContextLines * (c.showOriginal ? 66.0 : 40.0) + 74.0)
+            .clamp(136.0, 440.0);
+
     return MouseRegion(
-      onEnter: (_) => _revealToolbar(),
-      onHover: (_) => _revealToolbar(),
+      onEnter: (_) {
+        _isHovering = true;
+        _revealToolbar();
+      },
+      onHover: (_) {
+        _isHovering = true;
+        _revealToolbar();
+      },
+      onExit: (_) {
+        _isHovering = false;
+        _armAutoHide();
+      },
       child: GestureDetector(
         onTap: _revealToolbar,
         child: ConstrainedBox(
           constraints: BoxConstraints(
             maxWidth: widget.maxWidth,
-            minHeight: c.overlayExpanded ? 260 : 104,
-            maxHeight: c.overlayExpanded ? 360 : 168,
+            minHeight: c.overlayExpanded ? 260 : 124,
+            maxHeight: c.overlayExpanded ? 420 : compactMaxHeight,
           ),
           child: ClipRRect(
             borderRadius: BorderRadius.circular(18),
             child: BackdropFilter(
               filter: ImageFilter.blur(sigmaX: 18, sigmaY: 18),
               child: AnimatedContainer(
-                duration: const Duration(milliseconds: 220),
+                duration: const Duration(milliseconds: 200),
                 curve: Curves.easeOutCubic,
                 decoration: BoxDecoration(
-                  color: const Color(0xFF14161A).withValues(alpha: c.overlayOpacity),
+                  color:
+                      const Color(0xFF14161A).withValues(alpha: c.overlayOpacity),
                   borderRadius: BorderRadius.circular(18),
                   border: Border.all(
                     color: c.overlayLocked
-                        ? const Color(0xFF38BDF8).withValues(alpha: 0.45)
-                        : Colors.white.withValues(alpha: 0.12),
+                        ? const Color(0xFF38BDF8).withValues(alpha: 0.55)
+                        : Colors.white.withValues(alpha: 0.14),
                     width: 1,
                   ),
                   boxShadow: [
@@ -118,39 +149,36 @@ class _OppoOverlayCardState extends State<OppoOverlayCard> {
                 child: Column(
                   mainAxisSize: MainAxisSize.min,
                   children: [
-                    // Auto-hiding OPPO-style mini top control bar
                     AnimatedCrossFade(
-                      duration: const Duration(milliseconds: 180),
-                      crossFadeState: _showToolbar || c.overlayExpanded || !c.engineRunning
+                      duration: const Duration(milliseconds: 160),
+                      crossFadeState: toolbarVisible
                           ? CrossFadeState.showFirst
                           : CrossFadeState.showSecond,
                       firstChild: _buildTopToolbar(context, c),
                       secondChild: const SizedBox(height: 6),
                     ),
-
-                    // Subtitle viewport
                     Flexible(
                       child: segments.isEmpty
                           ? _buildEmptyState(c)
                           : ListView.builder(
                               controller: _scrollController,
-                              padding: const EdgeInsets.fromLTRB(16, 4, 16, 12),
+                              padding: const EdgeInsets.fromLTRB(16, 6, 16, 12),
                               shrinkWrap: !c.overlayExpanded,
-                              itemCount: c.overlayExpanded
-                                  ? segments.length
-                                  : segments.length.clamp(0, 3),
+                              itemCount: visibleCount,
                               itemBuilder: (context, index) {
                                 final seg = c.overlayExpanded
                                     ? segments[index]
-                                    : segments[segments.length -
-                                        segments.length.clamp(0, 3) +
-                                        index];
-                                return _buildSegmentTile(seg, c);
+                                    : segments[
+                                        segments.length - visibleCount + index];
+                                final isLatest =
+                                    index == visibleCount - 1 && !c.overlayExpanded;
+                                return _buildSegmentTile(seg, c,
+                                    dimmed: !isLatest &&
+                                        !c.overlayExpanded &&
+                                        visibleCount > 1);
                               },
                             ),
                     ),
-
-                    // Bottom quick export bar when expanded
                     if (c.overlayExpanded) _buildExpandedFooter(context, c),
                   ],
                 ),
@@ -163,16 +191,22 @@ class _OppoOverlayCardState extends State<OppoOverlayCard> {
   }
 
   Widget _buildTopToolbar(BuildContext context, BabelAppController c) {
+    final active = c.activeProvider;
+    final engineColor = active.isLocalEngine
+        ? const Color(0xFF34D399)
+        : (active.isLocalEndpoint
+            ? const Color(0xFFF59E0B)
+            : const Color(0xFF38BDF8));
+
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
       decoration: BoxDecoration(
         border: Border(
-          bottom: BorderSide(color: Colors.white.withValues(alpha: 0.06)),
+          bottom: BorderSide(color: Colors.white.withValues(alpha: 0.08)),
         ),
       ),
       child: Row(
         children: [
-          // Live indicator + capture mode badge
           Container(
             width: 8,
             height: 8,
@@ -184,40 +218,112 @@ class _OppoOverlayCardState extends State<OppoOverlayCard> {
             ),
           ),
           const SizedBox(width: 8),
-          _MiniPill(
-            label: c.captureMode.labelZh,
-            icon: Icons.graphic_eq_rounded,
-            onTap: () {
-              final next = AudioCaptureMode.values[
-                  (c.captureMode.index + 1) % AudioCaptureMode.values.length];
-              c.setCaptureMode(next);
-            },
+          // Active engine badge
+          Container(
+            padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
+            decoration: BoxDecoration(
+              color: engineColor.withValues(alpha: 0.16),
+              borderRadius: BorderRadius.circular(8),
+              border: Border.all(color: engineColor.withValues(alpha: 0.35)),
+            ),
+            child: Text(
+              '${active.badgeLabel} · ${active.name}',
+              style: TextStyle(
+                color: engineColor,
+                fontSize: 10.5,
+                fontWeight: FontWeight.w600,
+              ),
+            ),
           ),
           const SizedBox(width: 6),
           _MiniPill(
-            label: '自动 → ${_langLabel(c.targetLang)}',
+            label: '${_langLabel(c.sourceLang)} → ${_langLabel(c.targetLang)}',
             icon: Icons.translate_rounded,
             onTap: () {
               const langs = ['zh', 'en', 'ja', 'ko'];
-              final next = langs[(langs.indexOf(c.targetLang) + 1) % langs.length];
+              final next =
+                  langs[(langs.indexOf(c.targetLang) + 1) % langs.length];
               c.setTargetLang(next);
             },
+          ),
+          const SizedBox(width: 6),
+          // Adjustable 1–6 context lines popup menu
+          PopupMenuButton<int>(
+            tooltip: '调整悬浮窗显示句数（上下文）',
+            color: const Color(0xFF1B202A),
+            initialValue: c.subtitleContextLines,
+            onSelected: c.setSubtitleContextLines,
+            itemBuilder: (_) => [
+              for (var n = 1; n <= 6; n++)
+                PopupMenuItem(
+                  value: n,
+                  child: Text(
+                    n == 2 ? '显示 $n 句（推荐）' : '显示 $n 句',
+                    style: TextStyle(
+                      fontSize: 13,
+                      fontWeight: n == c.subtitleContextLines
+                          ? FontWeight.w700
+                          : FontWeight.normal,
+                    ),
+                  ),
+                ),
+            ],
+            child: Container(
+              padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
+              decoration: BoxDecoration(
+                color: Colors.white.withValues(alpha: 0.08),
+                borderRadius: BorderRadius.circular(10),
+              ),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  const Icon(Icons.view_agenda_rounded,
+                      size: 12, color: Colors.white70),
+                  const SizedBox(width: 4),
+                  Text(
+                    '${c.subtitleContextLines}句',
+                    style: const TextStyle(color: Colors.white, fontSize: 11),
+                  ),
+                ],
+              ),
+            ),
           ),
           const Spacer(),
           _MiniIconButton(
             tooltip: c.showOriginal ? '隐藏原文（仅译文）' : '显示双语',
-            icon: c.showOriginal ? Icons.subtitles_rounded : Icons.subtitles_off_rounded,
+            icon: c.showOriginal
+                ? Icons.subtitles_rounded
+                : Icons.subtitles_off_rounded,
             active: c.showOriginal,
             onTap: c.toggleShowOriginal,
           ),
+          if (!Platform.isAndroid)
+            _MiniIconButton(
+              tooltip: c.standaloneOverlayMode ? '返回完整主窗口' : '切换为置顶悬浮字幕条',
+              icon: c.standaloneOverlayMode
+                  ? Icons.open_in_full_rounded
+                  : Icons.picture_in_picture_alt_rounded,
+              active: c.standaloneOverlayMode,
+              onTap: c.toggleStandaloneOverlayMode,
+            )
+          else
+            _MiniIconButton(
+              tooltip: c.androidOverlayRunning ? '关闭全局悬浮窗' : '开启全局悬浮窗',
+              icon: Icons.picture_in_picture_alt_rounded,
+              active: c.androidOverlayRunning,
+              onTap: c.toggleAndroidFloatingOverlay,
+            ),
+          if (!Platform.isAndroid)
+            _MiniIconButton(
+              tooltip: c.overlayLocked ? '解除鼠标穿透锁定' : '开启鼠标穿透（观影/游戏防误触）',
+              icon: c.overlayLocked
+                  ? Icons.lock_rounded
+                  : Icons.lock_open_rounded,
+              active: c.overlayLocked,
+              onTap: c.toggleOverlayLock,
+            ),
           _MiniIconButton(
-            tooltip: c.overlayLocked ? '解除穿透锁定' : '防误触/鼠标穿透锁定',
-            icon: c.overlayLocked ? Icons.lock_rounded : Icons.lock_open_rounded,
-            active: c.overlayLocked,
-            onTap: c.toggleOverlayLock,
-          ),
-          _MiniIconButton(
-            tooltip: c.overlayExpanded ? '收起字幕条' : '展开历史记录与导出',
+            tooltip: c.overlayExpanded ? '收起历史列表' : '展开历史记录与导出',
             icon: c.overlayExpanded
                 ? Icons.keyboard_arrow_up_rounded
                 : Icons.keyboard_arrow_down_rounded,
@@ -257,11 +363,11 @@ class _OppoOverlayCardState extends State<OppoOverlayCard> {
           Expanded(
             child: Text(
               c.engineRunning
-                  ? '正在本地监听（${c.captureMode.labelZh}），说话或播放声音后实时显示双语字幕...'
-                  : '点击播放键开始本地实时字幕（全程离线，自动同步录音）',
+                  ? '正在监听（${c.captureMode.labelZh}），说话或播放视频后实时显示 ${c.subtitleContextLines} 句上下文双语字幕...'
+                  : '点击右上角「开始实时字幕」即可启动（支持系统声音内录与麦克风双轨采集）',
               style: TextStyle(
                 color: Colors.white60,
-                fontSize: c.fontSize - 1,
+                fontSize: (c.fontSize - 1).clamp(11.0, 20.0),
                 height: 1.4,
               ),
             ),
@@ -271,73 +377,83 @@ class _OppoOverlayCardState extends State<OppoOverlayCard> {
     );
   }
 
-  Widget _buildSegmentTile(SubtitleSegment seg, BabelAppController c) {
+  Widget _buildSegmentTile(
+    SubtitleSegment seg,
+    BabelAppController c, {
+    bool dimmed = false,
+  }) {
     final isDraft = seg.status == SubtitleStatus.draft;
     final hasDistinctTranslation = seg.translatedText.isNotEmpty &&
         seg.translatedText.trim() != seg.sourceText.trim();
     final badgeColor = seg.source == AudioSourceKind.system
         ? const Color(0xFF38BDF8)
         : const Color(0xFF34D399);
+    final opacityScale = dimmed ? 0.65 : 1.0;
 
-    return Padding(
-      padding: const EdgeInsets.only(bottom: 8),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          if (c.showOriginal || !hasDistinctTranslation)
-            Row(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Container(
-                  margin: const EdgeInsets.only(top: 2, right: 6),
-                  padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 1),
-                  decoration: BoxDecoration(
-                    color: badgeColor.withValues(alpha: 0.18),
-                    borderRadius: BorderRadius.circular(4),
-                  ),
-                  child: Text(
-                    seg.source.labelZh,
-                    style: TextStyle(
-                      color: badgeColor,
-                      fontSize: 10,
-                      fontWeight: FontWeight.w600,
+    return Opacity(
+      opacity: opacityScale,
+      child: Padding(
+        padding: const EdgeInsets.only(bottom: 8),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            if (c.showOriginal || !hasDistinctTranslation)
+              Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Container(
+                    margin: const EdgeInsets.only(top: 2, right: 6),
+                    padding:
+                        const EdgeInsets.symmetric(horizontal: 5, vertical: 1),
+                    decoration: BoxDecoration(
+                      color: badgeColor.withValues(alpha: 0.18),
+                      borderRadius: BorderRadius.circular(4),
+                    ),
+                    child: Text(
+                      seg.source.labelZh,
+                      style: TextStyle(
+                        color: badgeColor,
+                        fontSize: 10,
+                        fontWeight: FontWeight.w600,
+                      ),
                     ),
                   ),
-                ),
-                Expanded(
-                  child: Text(
-                    seg.sourceText,
-                    style: TextStyle(
-                      color: hasDistinctTranslation
-                          ? (isDraft ? Colors.white54 : Colors.white70)
-                          : (isDraft ? Colors.white60 : Colors.white),
-                      fontSize: hasDistinctTranslation
-                          ? (c.fontSize - 2).clamp(11.0, 20.0)
-                          : c.fontSize,
-                      fontWeight: hasDistinctTranslation
-                          ? FontWeight.normal
-                          : FontWeight.w500,
-                      fontStyle: isDraft ? FontStyle.italic : FontStyle.normal,
-                      height: 1.35,
+                  Expanded(
+                    child: Text(
+                      seg.sourceText,
+                      style: TextStyle(
+                        color: hasDistinctTranslation
+                            ? (isDraft ? Colors.white54 : Colors.white70)
+                            : (isDraft ? Colors.white60 : Colors.white),
+                        fontSize: hasDistinctTranslation
+                            ? (c.fontSize - 2).clamp(11.0, 20.0)
+                            : c.fontSize,
+                        fontWeight: hasDistinctTranslation
+                            ? FontWeight.normal
+                            : FontWeight.w500,
+                        fontStyle:
+                            isDraft ? FontStyle.italic : FontStyle.normal,
+                        height: 1.35,
+                      ),
                     ),
                   ),
-                ),
-              ],
-            ),
-          if (hasDistinctTranslation)
-            Padding(
-              padding: EdgeInsets.only(top: c.showOriginal ? 2 : 0),
-              child: Text(
-                seg.translatedText,
-                style: TextStyle(
-                  color: Colors.white,
-                  fontSize: c.fontSize,
-                  fontWeight: FontWeight.w500,
-                  height: 1.38,
+                ],
+              ),
+            if (hasDistinctTranslation)
+              Padding(
+                padding: EdgeInsets.only(top: c.showOriginal ? 2 : 0),
+                child: Text(
+                  seg.translatedText,
+                  style: TextStyle(
+                    color: Colors.white,
+                    fontSize: c.fontSize,
+                    fontWeight: FontWeight.w500,
+                    height: 1.38,
+                  ),
                 ),
               ),
-            ),
-        ],
+          ],
+        ),
       ),
     );
   }
@@ -348,7 +464,8 @@ class _OppoOverlayCardState extends State<OppoOverlayCard> {
       padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
       decoration: BoxDecoration(
         color: Colors.white.withValues(alpha: 0.04),
-        border: Border(top: BorderSide(color: Colors.white.withValues(alpha: 0.08))),
+        border: Border(
+            top: BorderSide(color: Colors.white.withValues(alpha: 0.08))),
       ),
       child: Row(
         children: [
@@ -361,7 +478,8 @@ class _OppoOverlayCardState extends State<OppoOverlayCard> {
                 ? null
                 : () {
                     final text = c.liveSegments
-                        .map((s) => '[${s.source.labelZh}] ${s.sourceText}\n${s.translatedText}')
+                        .map((s) =>
+                            '[${s.source.labelZh}] ${s.sourceText}\n${s.translatedText}')
                         .join('\n\n');
                     Clipboard.setData(ClipboardData(text: text));
                     ScaffoldMessenger.of(context).showSnackBar(
@@ -371,7 +489,6 @@ class _OppoOverlayCardState extends State<OppoOverlayCard> {
             icon: const Icon(Icons.copy_rounded, size: 15),
             label: const Text('复制', style: TextStyle(fontSize: 12)),
           ),
-          const SizedBox(width: 4),
           TextButton.icon(
             style: TextButton.styleFrom(
               foregroundColor: const Color(0xFF38BDF8),
@@ -400,13 +517,15 @@ class _OppoOverlayCardState extends State<OppoOverlayCard> {
           IconButton(
             tooltip: '减小字号',
             visualDensity: VisualDensity.compact,
-            icon: const Icon(Icons.text_decrease_rounded, size: 16, color: Colors.white60),
+            icon: const Icon(Icons.text_decrease_rounded,
+                size: 16, color: Colors.white60),
             onPressed: () => c.setFontSize(c.fontSize - 1),
           ),
           IconButton(
             tooltip: '增大字号',
             visualDensity: VisualDensity.compact,
-            icon: const Icon(Icons.text_increase_rounded, size: 16, color: Colors.white60),
+            icon: const Icon(Icons.text_increase_rounded,
+                size: 16, color: Colors.white60),
             onPressed: () => c.setFontSize(c.fontSize + 1),
           ),
         ],
@@ -416,14 +535,16 @@ class _OppoOverlayCardState extends State<OppoOverlayCard> {
 
   String _langLabel(String code) {
     switch (code) {
+      case 'auto':
+        return '自动';
       case 'zh':
         return '中文';
       case 'en':
         return 'EN';
       case 'ja':
-        return '日本語';
+        return '日语';
       case 'ko':
-        return '한국어';
+        return '韩语';
       default:
         return code;
     }

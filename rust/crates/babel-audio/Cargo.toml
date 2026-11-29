@@ -6,6 +6,8 @@ edition.workspace = true
 [dependencies]
 babel-core.workspace = true
 anyhow.workspace = true
-cpal.workspace = true
 parking_lot.workspace = true
 tracing.workspace = true
+
+[target.'cfg(not(target_os = "android"))'.dependencies]
+cpal.workspace = true

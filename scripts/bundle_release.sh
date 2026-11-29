@@ -1,41 +1,48 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Bundles Rust native engine + local models directly into macOS / Windows / Android app packages.
+# Local cross-platform helper script for staging Rust libs & optional models.
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 MODELS_SRC="$ROOT/models"
-
-if [[ ! -f "$MODELS_SRC/silero_vad.onnx" || ! -f "$MODELS_SRC/sense-voice/model.int8.onnx" ]]; then
-  echo "Models missing in $MODELS_SRC. Fetching now..."
-  python3 "$ROOT/scripts/fetch_models.py" --mirror
-fi
-
 TARGET="${1:-macos}"
-echo "=== Building BabelFloat ($TARGET) with bundled local models ==="
+BUNDLE_MODELS="${BUNDLE_MODELS:-0}"
+
+echo "=== Staging BabelFloat ($TARGET, BUNDLE_MODELS=$BUNDLE_MODELS) ==="
 
 case "$TARGET" in
   macos)
-    (cd "$ROOT/rust" && cargo build --release -p babel-bridge)
-    mkdir -p "$ROOT/app/macos/Runner/Resources/models"
-    rsync -a --delete "$MODELS_SRC/" "$ROOT/app/macos/Runner/Resources/models/"
-    mkdir -p "$ROOT/app/macos/Frameworks"
-    cp "$ROOT/rust/target/release/libbabel_bridge.dylib" "$ROOT/app/macos/Frameworks/"
-    echo "macOS resources & dylib staged. Run: cd app && flutter build macos --release"
+    (cd "$ROOT/rust" && cargo build --release -p babel-bridge -p babel-whisper)
+    bash "$ROOT/macos-app/build_mac_app.sh"
     ;;
-  android)
-    mkdir -p "$ROOT/app/android/app/src/main/assets/models"
-    rsync -a --delete "$MODELS_SRC/" "$ROOT/app/android/app/src/main/assets/models/"
-    echo "Android models staged into assets/models (noCompress enabled in Gradle)."
-    echo "Build Android Rust lib with cargo-ndk: cargo ndk -t arm64-v8a -o app/android/app/src/main/jniLibs build --release -p babel-bridge"
-    echo "Then run: cd app && flutter build apk --release"
+  linux)
+    (cd "$ROOT/rust" && cargo build --release -p babel-bridge -p babel-whisper)
+    (cd "$ROOT/app" && flutter build linux --release)
+    BUNDLE_LIB="$ROOT/app/build/linux/x64/release/bundle/lib"
+    mkdir -p "$BUNDLE_LIB"
+    cp -f "$ROOT/rust/target/release/libbabel_bridge.so" "$BUNDLE_LIB/"
+    cp -f "$ROOT/rust/target/release/libbabel_whisper.so" "$BUNDLE_LIB/" || true
+    for lib in "$ROOT"/rust/target/release/deps/libsherpa-onnx*.so* "$ROOT"/rust/target/release/deps/libonnxruntime*.so*; do
+      [[ -e "$lib" ]] && cp -af "$lib" "$BUNDLE_LIB/"
+    done
+    if [[ "$BUNDLE_MODELS" == "1" && -d "$MODELS_SRC" ]]; then
+      mkdir -p "$ROOT/app/build/linux/x64/release/bundle/data/models"
+      rsync -a --delete "$MODELS_SRC/" "$ROOT/app/build/linux/x64/release/bundle/data/models/"
+    fi
+    echo "Linux bundle ready at: $ROOT/app/build/linux/x64/release/bundle"
     ;;
   windows)
-    mkdir -p "$ROOT/app/windows/runner/resources/models"
-    rsync -a --delete "$MODELS_SRC/" "$ROOT/app/windows/runner/resources/models/"
-    echo "Windows models staged. Build babel-bridge.dll on Windows and run: flutter build windows --release"
+    echo "On Windows run:"
+    echo "  cd rust && cargo build --release -p babel-bridge -p babel-whisper"
+    echo "  cd app && flutter build windows --release"
+    echo "Then copy babel_bridge.dll, babel_whisper.dll, sherpa-onnx-c-api.dll, onnxruntime.dll into app/build/windows/x64/runner/Release/"
+    ;;
+  android)
+    echo "Build Android native libs with cargo-ndk:"
+    echo "  cd rust && cargo ndk -t arm64-v8a -p 29 -o ../app/android/app/src/main/jniLibs build --release -p babel-bridge"
+    echo "Then run: cd app && flutter build apk --release --target-platform android-arm64"
     ;;
   *)
-    echo "Usage: $0 [macos|android|windows]"
+    echo "Usage: $0 [macos|linux|windows|android]"
     exit 1
     ;;
 esac

@@ -951,3 +951,48 @@ pub extern "C" fn babel_export_recording_json(
         Err(e) => json_err(e),
     }
 }
+
+#[no_mangle]
+pub extern "C" fn babel_list_hotword_presets_json() -> *mut c_char {
+    json_ok(babel_core::PRESET_HOTWORDS)
+}
+
+#[no_mangle]
+pub extern "C" fn babel_get_log_path_json() -> *mut c_char {
+    let ctrl = match engine_slot().lock().clone() {
+        Some(c) => c,
+        None => return json_err("engine not initialized"),
+    };
+    let log_path = ctrl.data_dir.join("logs").join("babelfloat.log");
+    json_ok(log_path.to_string_lossy().into_owned())
+}
+
+/// Android JNI bridge allowing Kotlin's foreground `SubtitleOverlayService`
+/// (`AudioPlaybackCapture` + `AudioRecord`) to push 16 kHz mono f32 PCM straight
+/// into the Rust pipeline with zero Dart round-trip overhead, even when backgrounded.
+#[cfg(target_os = "android")]
+#[no_mangle]
+pub extern "system" fn Java_com_babelfloat_babelfloat_NativeAudioBridge_nativePushAudio(
+    env: jni::JNIEnv,
+    _class: jni::objects::JClass,
+    source_kind: jni::sys::jint,
+    pcm: jni::objects::JFloatArray,
+    len: jni::sys::jint,
+) {
+    if len <= 0 {
+        return;
+    }
+    let count = len as usize;
+    let mut buf = vec![0.0f32; count];
+    if env.get_float_array_region(&pcm, 0, &mut buf).is_err() {
+        return;
+    }
+    if let Some(ctrl) = engine_slot().lock().clone() {
+        let source = if source_kind == 0 {
+            AudioSourceKind::System
+        } else {
+            AudioSourceKind::Microphone
+        };
+        ctrl.push_external_audio(source, buf);
+    }
+}

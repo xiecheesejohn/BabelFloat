@@ -112,6 +112,7 @@ dependencies = [
  "babel-storage",
  "chrono",
  "crossbeam-channel",
+ "jni",
  "parking_lot",
  "serde",
  "serde_json",

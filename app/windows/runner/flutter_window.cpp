@@ -1,6 +1,10 @@
 #include "flutter_window.h"
 
+#include <flutter/standard_method_codec.h>
+
 #include <optional>
+#include <string>
+#include <variant>
 
 #include "flutter/generated_plugin_registrant.h"
 
@@ -25,6 +29,7 @@ bool FlutterWindow::OnCreate() {
     return false;
   }
   RegisterPlugins(flutter_controller_->engine());
+  SetupNativeChannel();
   SetChildContent(flutter_controller_->view()->GetNativeWindow());
 
   flutter_controller_->engine()->SetNextFrameCallback([&]() {
@@ -39,7 +44,69 @@ bool FlutterWindow::OnCreate() {
   return true;
 }
 
+void FlutterWindow::SetupNativeChannel() {
+  native_channel_ =
+      std::make_unique<flutter::MethodChannel<flutter::EncodableValue>>(
+          flutter_controller_->engine()->messenger(), "com.babelfloat/native",
+          &flutter::StandardMethodCodec::GetInstance());
+
+  native_channel_->SetMethodCallHandler(
+      [this](
+          const flutter::MethodCall<flutter::EncodableValue>& call,
+          std::unique_ptr<flutter::MethodResult<flutter::EncodableValue>>
+              result) {
+        const auto& method = call.method_name();
+        const auto* args =
+            std::get_if<flutter::EncodableMap>(call.arguments());
+
+        if (method == "setFloatingOverlayMode") {
+          bool enabled = false;
+          bool click_through = false;
+          if (args) {
+            auto it_en = args->find(flutter::EncodableValue("enabled"));
+            if (it_en != args->end()) {
+              if (const auto* b = std::get_if<bool>(&it_en->second)) {
+                enabled = *b;
+              }
+            }
+            auto it_ct = args->find(flutter::EncodableValue("clickThrough"));
+            if (it_ct != args->end()) {
+              if (const auto* b = std::get_if<bool>(&it_ct->second)) {
+                click_through = *b;
+              }
+            }
+          }
+          babelfloat::SetFloatingOverlayMode(GetHandle(), enabled,
+                                             click_through,
+                                             saved_window_state_);
+          result->Success(flutter::EncodableValue(true));
+        } else if (method == "setOverlayClickThrough") {
+          bool enabled = false;
+          if (args) {
+            auto it = args->find(flutter::EncodableValue("enabled"));
+            if (it != args->end()) {
+              if (const auto* b = std::get_if<bool>(&it->second)) {
+                enabled = *b;
+              }
+            }
+          }
+          babelfloat::SetOverlayClickThrough(GetHandle(), enabled);
+          result->Success(flutter::EncodableValue(true));
+        } else if (method == "startSystemAudioCapture" ||
+                   method == "stopSystemAudioCapture" ||
+                   method == "showFloatingOverlay") {
+          // Windows WASAPI Loopback is captured natively inside Rust babel-audio.
+          result->Success(flutter::EncodableValue(true));
+        } else {
+          result->NotImplemented();
+        }
+      });
+}
+
 void FlutterWindow::OnDestroy() {
+  if (native_channel_) {
+    native_channel_ = nullptr;
+  }
   if (flutter_controller_) {
     flutter_controller_ = nullptr;
   }
