@@ -38,14 +38,17 @@ jobs:
         working-directory: rust
         run: |
           mkdir -p target/release/deps
+          find ~/Library/Caches/sherpa-rs -name '*.dylib' -exec cp -af {} target/release/ \; -exec cp -af {} target/release/deps/ \; 2>/dev/null || true
           cargo test --release -p babel-core -p babel-asr -p babel-mt -p babel-storage -p babel-audio
 
       - name: Build Rust engine (babel-bridge & babel-whisper)
         working-directory: rust
         run: |
           mkdir -p target/release/deps
+          find ~/Library/Caches/sherpa-rs -name '*.dylib' -exec cp -af {} target/release/ \; -exec cp -af {} target/release/deps/ \; 2>/dev/null || true
           cargo build --release -p babel-bridge
           cargo build --release -p babel-whisper
+          find ~/Library/Caches/sherpa-rs -name '*.dylib' -exec cp -af {} target/release/deps/ \; 2>/dev/null || true
 
       - name: Build & package macOS .app and .dmg
         run: bash macos-app/build_mac_app.sh --dmg
@@ -95,12 +98,14 @@ jobs:
         working-directory: rust
         run: |
           mkdir -p target/release/deps
+          find ~/.cache/sherpa-rs -name '*.so*' -exec cp -af {} target/release/ \; -exec cp -af {} target/release/deps/ \; 2>/dev/null || true
           cargo test --release -p babel-core -p babel-asr -p babel-mt -p babel-storage -p babel-audio
 
       - name: Build Rust engine (babel-bridge & babel-whisper)
         working-directory: rust
         run: |
           mkdir -p target/release/deps
+          find ~/.cache/sherpa-rs -name '*.so*' -exec cp -af {} target/release/ \; -exec cp -af {} target/release/deps/ \; 2>/dev/null || true
           cargo build --release -p babel-bridge
           cargo build --release -p babel-whisper
 
@@ -220,18 +225,16 @@ jobs:
           distribution: temurin
           java-version: '17'
 
-      - name: Locate preinstalled Android SDK & NDK
+      - name: Select Android LTS NDK 27 (compatible with sherpa-rs-sys & Flutter)
         run: |
           echo "ANDROID_HOME=$ANDROID_HOME"
-          NDK_DIR="${ANDROID_NDK_LATEST_HOME:-}"
+          ls -la "$ANDROID_HOME/ndk" || true
+          NDK_DIR="$(ls -d "$ANDROID_HOME"/ndk/27.* 2>/dev/null | sort -V | tail -n 1 || true)"
           if [ -z "$NDK_DIR" ] || [ ! -d "$NDK_DIR" ]; then
-            NDK_DIR="$(ls -d "$ANDROID_HOME"/ndk/* 2>/dev/null | sort -V | tail -n 1 || true)"
-          fi
-          if [ -z "$NDK_DIR" ] || [ ! -d "$NDK_DIR" ]; then
-            SDKMGR="$(find "$ANDROID_HOME/cmdline-tools" -name sdkmanager | head -n 1)"
-            yes | "$SDKMGR" --licenses || true
-            "$SDKMGR" "ndk;27.0.12077973"
-            NDK_DIR="$ANDROID_HOME/ndk/27.0.12077973"
+            SDKMGR="$(find "$ANDROID_HOME/cmdline-tools" -name sdkmanager | sort -V | tail -n 1)"
+            yes | "$SDKMGR" --licenses >/dev/null 2>&1 || true
+            "$SDKMGR" "ndk;27.2.12479018"
+            NDK_DIR="$ANDROID_HOME/ndk/27.2.12479018"
           fi
           echo "Using Android NDK: $NDK_DIR"
           echo "ANDROID_NDK_HOME=$NDK_DIR" >> "$GITHUB_ENV"
@@ -263,9 +266,6 @@ jobs:
       - name: Build Android Rust native library (arm64-v8a)
         working-directory: rust
         run: |
-          SYSROOT="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/sysroot"
-          export BINDGEN_EXTRA_CLANG_ARGS="--target=aarch64-linux-android29 --sysroot=$SYSROOT -D__ANDROID_API__=29"
-          export BINDGEN_EXTRA_CLANG_ARGS_aarch64_linux_android="$BINDGEN_EXTRA_CLANG_ARGS"
           mkdir -p target/aarch64-linux-android/release/deps ../app/android/app/src/main/jniLibs/arm64-v8a
           cargo ndk -t arm64-v8a --platform 29 -o ../app/android/app/src/main/jniLibs build --release -p babel-bridge --no-default-features --features local-asr
           # Bundle prebuilt sherpa-onnx + onnxruntime + libc++_shared for Android arm64-v8a
