@@ -38,7 +38,7 @@ case "$TARGET" in
     ;;
   android)
     echo "Build Android native libs with cargo-ndk:"
-    echo "  cd rust && cargo ndk -t arm64-v8a -p 29 -o ../app/android/app/src/main/jniLibs build --release -p babel-bridge"
+    echo "  cd rust && cargo ndk -t arm64-v8a --platform 29 -o ../app/android/app/src/main/jniLibs build --release -p babel-bridge --no-default-features --features local-asr"
     echo "Then run: cd app && flutter build apk --release --target-platform android-arm64"
     ;;
   *)
