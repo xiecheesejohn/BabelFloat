@@ -1,62 +1,51 @@
+<div align="center">
+
+<img src="assets/AppIcon_1024.png" width="88" height="88" alt="BabelFloat Icon" />
+
 # BabelFloat
 
-跨平台实时语音识别（ASR）+ 低延迟同声翻译 + 仿 OPPO 实时字幕悬浮窗软件，支持 **macOS / Windows / Linux / Android** 四端，支持 **100% 本地离线推理** 与 **云端 / 自定义 OpenAI 兼容模型** 自由切换。
+**跨平台实时语音识别、低延迟同声翻译与沉浸式双语悬浮字幕助手**
 
-## 核心特性
+支持 **macOS / Windows / Linux / Android** · 离线本地模型与云端 API 自由切换
 
-- **双引擎自由切换（本地离线 / 云端加速 / 自定义 API）**
-  - **本地离线引擎**：Silero VAD v5 + SenseVoice-Small (int8 ONNX) + Whisper + HY-MT1.5 / Qwen2.5 GGUF（llama.cpp，macOS 支持 Metal GPU 加速 + KV-Cache 前缀复用）
-  - **云端低延迟引擎**：内置硅基流动（SiliconFlow）、Groq、DeepSeek、OpenAI / 兼容代理、本地 Ollama / LM Studio 及自定义 OpenAI-Compatible 模型配置；3 并发流式翻译池 + 连接保活 + 超时自动降级本地引擎
-- **四端系统声音内录 + 麦克风双轨采集**
-  - **macOS**：原生 ScreenCaptureKit（无需虚拟声卡）+ CoreAudio 麦克风 + 原生 SwiftUI/AppKit 悬浮窗
-  - **Windows**：原生 WASAPI Loopback 系统内录 + 麦克风 + Win32 置顶/鼠标穿透悬浮窗
-  - **Linux**：PulseAudio / PipeWire `@DEFAULT_MONITOR@` 系统内录 + ALSA 麦克风 + GTK3 置顶/穿透悬浮窗
-  - **Android**：MediaProjection `AudioPlaybackCapture` 系统声音内录 + `AudioRecord` 麦克风 + 原生 `SubtitleOverlayService` 全局悬浮窗
-- **实时双语悬浮字幕**
-  - 可调 **1–6 句上下文同屏显示**（默认 2 句）、草稿实时流式翻译 + 定稿精修 + 跨句语境回看润色
-  - 10 大专业热词与翻译术语库（AI/开发、直播热梗、VTuber/二次元、电竞游戏、地理资源、世界各国地名、金融、医学、法律等）
-- **会话持久化、修订与多格式导出**
-  - SQLite 会话历史 + WAV 同步录音 + 一键导出 `.srt` / `.vtt` / `.md` / `.txt`（双语 / 仅译文 / 仅原文）
-  - 持久化诊断日志（按阶段耗时统计），便于排查网络或识别瓶颈
+[![Release](https://img.shields.io/github/v/release/xiecheesejohn/BabelFloat?color=22c55e&label=下载最新版本)](https://github.com/xiecheesejohn/BabelFloat/releases/latest)
+[![Platform](https://img.shields.io/badge/platform-macOS%20%7C%20Windows%20%7C%20Linux%20%7C%20Android-38bdf8)](https://github.com/xiecheesejohn/BabelFloat/releases/latest)
 
-## 目录结构
+</div>
 
-```text
-BabelFloat/
-├── rust/                  # 跨平台 Rust 核心引擎 (Cargo Workspace)
-│   └── crates/
-│       ├── babel-core/    # 统一时钟、双轨流水线、AEC、热词与术语库、诊断日志
-│       ├── babel-audio/   # 跨平台音频采集 (CoreAudio / WASAPI / PulseAudio-PipeWire / Android 外部推流)
-│       ├── babel-asr/     # Silero VAD v5 + SenseVoice ONNX + Whisper + 云端 ASR
-│       ├── babel-mt/      # 本地 GGUF (llama.cpp) + 云端/自定义 OpenAI 兼容 SSE 流式翻译
-│       ├── babel-storage/ # SQLite 会话存储 + WAV 录音 + SRT/VTT/MD/TXT 导出
-│       ├── babel-whisper/ # Whisper 动态推理模块
-│       ├── babel-bridge/  # 跨平台 C ABI / FFI 动态库 (dylib / dll / so)
-│       └── babel-cli/     # 本地验证与压测 CLI
-├── macos-app/             # macOS 原生 SwiftUI/AppKit 客户端与签名打包脚本
-├── app/                   # Flutter 跨平台客户端 (Windows / Linux / Android / macOS)
-├── scripts/               # 本地离线模型下载与打包脚本
-└── .github/workflows/     # 四端自动编译与发布 CI/CD
-```
+---
 
-## 快速开始
+## 使用演示
 
-### 1. 下载本地离线模型（可选，纯云端模式可跳过）
-```bash
-python3 scripts/fetch_models.py --mirror
-```
+<p align="center">
+  <img src="docs/media/demo.gif" width="860" alt="BabelFloat 实时双语悬浮字幕使用演示" />
+</p>
 
-### 2. 编译 Rust 核心引擎
-```bash
-cd rust
-cargo test --release -p babel-core -p babel-asr -p babel-mt -p babel-storage
-cargo build --release -p babel-bridge
-```
+## 核心功能
 
-### 3. 构建各平台客户端
-- **macOS（原生 SwiftUI/AppKit）**：
-  ```bash
-  bash macos-app/build_mac_app.sh
-  ```
-- **Windows / Linux / Android（Flutter + Rust FFI）**：
-  可直接使用 GitHub Actions 产出的四端安装包，或在本机对应平台运行 `flutter build windows|linux|apk --release`。
+- **沉浸式悬浮双语字幕**：支持无边框电影字幕条与磨砂卡片双模式，**1–6 句上下文可调**（默认 2 句），悬停浮现快捷控制栏，支持置顶与鼠标穿透防误触。
+- **系统声音 + 麦克风双轨内录**：无需虚拟声卡，开箱支持 macOS（ScreenCaptureKit）、Windows（WASAPI Loopback）、Linux（PulseAudio/PipeWire）、Android（MediaProjection）系统内录与麦克风同步采集，自带外放回声消除（AEC）。
+- **离线本地 / 云端 API / 自定义模型自由切换**：
+  - **本地离线**：Silero VAD v5 + SenseVoice-Small / Whisper + 腾讯 HY-MT1.5 GGUF（Apple Silicon 支持 Metal 加速）。
+  - **云端 & 自定义接入**：内置硅基流动、Groq、DeepSeek、本机 Ollama，并支持任意 OpenAI 兼容接口；3 并发流式翻译与超时自动回退。
+- **10 大专业词库与直播热梗翻译**：覆盖直播弹幕黑话（如 `Chat → 水友们`）、电竞游戏、二次元/VTuber、地理资源、世界各国地名、IT/AI、金融与专业术语，支持自定义热词。
+- **历史记录、润色与多格式导出**：自动保存会话与 16 kHz 同步 WAV 录音，支持检索、全文语境润色，一键导出 `.srt` / `.vtt` / `.md` / `.txt` 与 `.wav`。
+
+## 界面截图
+
+| 悬浮双语字幕 | 实时双轨控制台 |
+| :---: | :---: |
+| <img src="docs/media/floating-subtitle.png" alt="悬浮双语字幕" /> | <img src="docs/media/live-console.png" alt="实时双轨控制台" /> |
+
+| 多引擎与自定义 API 配置 | 专业词库与直播热梗 |
+| :---: | :---: |
+| <img src="docs/media/model-config.png" alt="模型与 API 配置" /> | <img src="docs/media/hotwords.png" alt="专业词库与直播热梗" /> |
+
+## 下载安装
+
+前往 [**Releases 页面**](https://github.com/xiecheesejohn/BabelFloat/releases/latest) 下载对应平台安装包（轻量包开箱即支持云端 API，也可在应用内「模型与设置」一键按需下载离线模型）：
+
+- **macOS (Apple Silicon)**：`BabelFloat-macos-arm64.dmg`
+- **Windows (x64)**：`BabelFloat-windows-x64.zip`
+- **Linux (x64)**：`BabelFloat-linux-x64.tar.gz`
+- **Android (arm64-v8a)**：`BabelFloat-android-arm64.apk`
