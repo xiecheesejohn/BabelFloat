@@ -366,17 +366,30 @@ pub mod llama_impl {
                 full_bytes.extend_from_slice(&piece_bytes);
 
                 // Emit any complete UTF-8 prefix so multi-byte CJK characters never split.
-                if let Ok(valid_str) = std::str::from_utf8(&full_bytes[emitted_len..]) {
-                    if !valid_str.is_empty() {
-                        // Stop if model outputs a stray ChatML end tag as text.
-                        if valid_str.contains("<|im_end|>") {
-                            let clean = valid_str.split("<|im_end|>").next().unwrap_or("");
-                            if !clean.is_empty() {
-                                on_token(clean);
-                            }
-                            break;
+                if let Ok(full_str) = std::str::from_utf8(&full_bytes) {
+                    if full_str.contains("<|im_end|>") {
+                        let clean = full_str.split("<|im_end|>").next().unwrap_or("");
+                        if !starts_with_potential_refusal_prefix(clean)
+                            && !is_llm_refusal_output(clean)
+                            && !has_repetition_hallucination(clean)
+                            && clean.len() > emitted_len
+                        {
+                            on_token(&clean[emitted_len..]);
                         }
-                        on_token(valid_str);
+                        break;
+                    }
+                    let trimmed_now = full_str.trim_start();
+                    let hold_back = starts_with_potential_refusal_prefix(trimmed_now)
+                        && trimmed_now.chars().count() < 18;
+                    if !hold_back
+                        && !is_llm_refusal_output(trimmed_now)
+                        && !has_repetition_hallucination(trimmed_now)
+                        && full_str.len() > emitted_len
+                    {
+                        let suffix = &full_str[emitted_len..];
+                        if !suffix.is_empty() {
+                            on_token(suffix);
+                        }
                         emitted_len = full_bytes.len();
                     }
                 }
@@ -420,7 +433,8 @@ pub mod llama_impl {
                 Some(hints) => format!("参考术语：{hints}\n{base}"),
                 None => base,
             };
-            self.run_instruction_streaming(&instruction, on_token)
+            let raw = self.run_instruction_streaming(&instruction, on_token)?;
+            Ok(sanitize_translation_output(&raw, source_text))
         }
 
         fn refine_translation_with_context(
@@ -437,7 +451,8 @@ pub mod llama_impl {
                 Some(hints) => format!("参考术语：{hints}\n{base}"),
                 None => base,
             };
-            self.run_instruction_streaming(&instruction, &mut |_| {})
+            let raw = self.run_instruction_streaming(&instruction, &mut |_| {})?;
+            Ok(sanitize_translation_output(&raw, source_text))
         }
     }
 }
@@ -781,11 +796,11 @@ impl SiliconFlowTranslator {
         };
         let sys_lb = if target_is_zh {
             format!(
-                "你是专业字幕同传译员。将用户发来的句子完整意译为自然地道的简体中文，严禁保留日文假名或未译词，外来语片假名按含义译为中文或英文原词。{slang_suffix}{ctx_clause}只输出当前句的简体中文单行译文，不要标签或解释。"
+                "你是专业字幕同传译员。将用户发来的句子完整意译为自然地道的简体中文，严禁保留日文假名或未译词，外来语片假名按含义译为中文或英文原词。即使原文是残缺口语片段或短语，也必须直接照实意译，严禁回复「抱歉」「句子不完整」「请提供完整句子」「无法翻译」或附带任何解释。{slang_suffix}{ctx_clause}只输出当前句的简体中文单行译文，不要标签或解释。"
             )
         } else {
             format!(
-                "You are a subtitle translator. Translate ONLY the user message completely into natural {target_en} (never leave source-language words or kana untranslated).{slang_suffix}{ctx_clause} Output ONLY the single translated line with no tags or notes."
+                "You are a subtitle translator. Translate ONLY the user message completely into natural {target_en} (never leave source-language words or kana untranslated). Even if short or incomplete, translate directly and NEVER apologize, ask for a complete sentence, refuse, or explain.{slang_suffix}{ctx_clause} Output ONLY the single translated line with no tags or notes."
             )
         };
         serde_json::json!([
@@ -881,8 +896,10 @@ impl SiliconFlowTranslator {
                             continue;
                         }
                         let clean_now = strip_think_tags(&full);
-                        if !clean_now.starts_with("抱歉")
-                            && !clean_now.starts_with("Sorry")
+                        let hold_for_refusal_check =
+                            starts_with_potential_refusal_prefix(&clean_now)
+                                && clean_now.chars().count() < 18;
+                        if !hold_for_refusal_check
                             && !is_llm_refusal_output(&clean_now)
                             && !has_repetition_hallucination(&clean_now)
                             && clean_now.len() > emitted_clean.len()
@@ -1203,8 +1220,63 @@ pub fn has_repetition_hallucination(text: &str) -> bool {
     false
 }
 
+/// Detects streaming prefixes that frequently introduce an LLM refusal/apology
+/// so we buffer briefly and never flash partial refusal text to the live overlay.
+fn starts_with_potential_refusal_prefix(text: &str) -> bool {
+    let trimmed = text.trim_start();
+    if trimmed.is_empty() {
+        return false;
+    }
+    let lower = trimmed.to_lowercase();
+    const PREFIXES: &[&str] = &[
+        "抱歉",
+        "很抱歉",
+        "非常抱歉",
+        "对不起",
+        "不好意思",
+        "请提供",
+        "请补充",
+        "请输入",
+        "这个句子",
+        "这句话",
+        "该句子",
+        "该句",
+        "您的句子",
+        "你的句子",
+        "您提供的",
+        "你提供的",
+        "无法",
+        "难以",
+        "sorry",
+        "i'm sorry",
+        "i am sorry",
+        "please provide",
+        "this sentence",
+        "the sentence",
+        "your sentence",
+        "incomplete",
+        "cannot translate",
+        "unable to translate",
+    ];
+    PREFIXES.iter().any(|p| lower.starts_with(p))
+}
+
+fn source_mentions_translation_meta(source_text: &str) -> bool {
+    let lower = source_text.to_lowercase();
+    [
+        "translate",
+        "translation",
+        "incomplete sentence",
+        "翻译",
+        "句子不完整",
+        "不完整",
+    ]
+    .iter()
+    .any(|kw| lower.contains(kw))
+}
+
 /// Detects LLM meta-refusal / apology outputs when handed a short or incomplete spoken fragment
-/// (e.g. `"抱歉，句子不完整。请提供完整的句子进行翻译。"`).
+/// (e.g. `"抱歉，您的句子不完整，请提供给完整的句子以便翻译"`).
 pub fn is_llm_refusal_output(text: &str) -> bool {
     let trimmed = text.trim();
     if trimmed.is_empty() {
@@ -1212,23 +1284,92 @@ pub fn is_llm_refusal_output(text: &str) -> bool {
     }
     let lower = trimmed.to_lowercase();
     const REFUSAL_PATTERNS: &[&str] = &[
-        "抱歉，句子不完整",
-        "抱歉,句子不完整",
-        "抱歉，您的句子不完整",
-        "请提供完整的句子",
-        "请提供更多上下文",
+        "句子不完整",
+        "句子似乎不完整",
+        "语句不完整",
         "这句话不完整",
-        "句子不完整，无法翻译",
-        "句子不完整,无法翻译",
+        "该句不完整",
+        "该句子不完整",
+        "内容不完整",
+        "文本不完整",
+        "信息不完整",
+        "表达不完整",
+        "输入不完整",
+        "片段不完整",
+        "请提供完整",
+        "请提供给完整",
+        "请补充完整",
+        "请给出完整",
+        "请提供更多上下文",
+        "需要更多上下文",
+        "缺乏上下文",
+        "缺少上下文",
+        "上下文不足",
+        "以便翻译",
+        "再进行翻译",
+        "无法翻译",
+        "难以翻译",
+        "不能翻译",
         "无法进行翻译",
         "无法准确翻译",
+        "无法为您翻译",
+        "无从翻译",
         "没有提供需要翻译",
-        "sorry, the sentence is incomplete",
-        "please provide a complete sentence",
-        "cannot translate",
+        "没有看到需要翻译",
+        "请提供要翻译",
+        "请提供需要翻译",
+        "请输入需要翻译",
+        "请输入要翻译",
+        "作为ai",
+        "作为人工智能",
+        "sorry, the sentence",
+        "sorry, your sentence",
+        "sentence is incomplete",
+        "sentence appears incomplete",
+        "sentence seems incomplete",
+        "not a complete sentence",
         "incomplete sentence",
+        "please provide a complete",
+        "please provide the complete",
+        "please provide the full",
+        "please provide more context",
+        "cannot translate",
+        "can't translate",
+        "unable to translate",
+        "nothing to translate",
+        "no text to translate",
+        "insufficient context",
+        "as an ai",
     ];
-    REFUSAL_PATTERNS.iter().any(|p| lower.contains(p))
+    if REFUSAL_PATTERNS.iter().any(|p| lower.contains(p)) {
+        return true;
+    }
+
+    // Structural fallback: catches creative rephrasings like
+    // "这个句子似乎不完整，可能是\"THELY\"的缩写或专..." or "对不起，请补全后再翻译"
+    if lower.contains("不完整")
+        && [
+            "翻译", "提供", "补充", "补全", "句子", "语句", "缩写", "专有", "语境", "上下文",
+            "抱歉", "对不起", "无法", "难以", "似乎",
+        ]
+        .iter()
+        .any(|kw| lower.contains(kw))
+    {
+        return true;
+    }
+
+    if (lower.contains("抱歉") || lower.contains("对不起") || lower.contains("sorry"))
+        && [
+            "翻译", "不完整", "上下文", "语境", "完整句子", "完整的句子", "translate",
+            "context", "incomplete",
+        ]
+        .iter()
+        .any(|kw| lower.contains(kw))
+    {
+        return true;
+    }
+
+    false
 }
 
 /// Final post-output translation guardrail:
@@ -1238,7 +1379,10 @@ pub fn is_llm_refusal_output(text: &str) -> bool {
 /// - Strips stray Cyrillic glitches unless source text itself contains Cyrillic
 pub fn sanitize_translation_output(raw: &str, source_text: &str) -> String {
     let mut s = strip_think_tags(raw);
-    if s.is_empty() || is_llm_refusal_output(&s) || has_repetition_hallucination(&s) {
+    if s.is_empty()
+        || (!source_mentions_translation_meta(source_text) && is_llm_refusal_output(&s))
+        || has_repetition_hallucination(&s)
+    {
         return String::new();
     }
 
@@ -1353,8 +1497,44 @@ mod prompt_unit_tests {
             ""
         );
         assert_eq!(
+            sanitize_translation_output(
+                "抱歉，您的句子不完整，请提供给完整的句子以便翻译",
+                "The"
+            ),
+            ""
+        );
+        assert_eq!(
+            sanitize_translation_output(
+                "抱歉，您的句子不完整。请提供完整的句子以便翻译。",
+                "The"
+            ),
+            ""
+        );
+        assert_eq!(
+            sanitize_translation_output(
+                "这个句子似乎不完整，可能是\"THELY\"的缩写或专",
+                "Thely."
+            ),
+            ""
+        );
+        assert_eq!(
             sanitize_translation_output("这句话不完整，无法翻译。请提供完整的句子。", "The"),
             ""
+        );
+        assert_eq!(
+            sanitize_translation_output(
+                "Sorry, your sentence is incomplete. Please provide the full sentence to translate.",
+                "And"
+            ),
+            ""
+        );
+        // Genuine spoken apology MUST NOT be falsely rejected!
+        assert_eq!(
+            sanitize_translation_output(
+                "抱歉，你在做什么？我正在放下手臂。",
+                "Sorry, sorry, what are you doing, I'm putting arm down"
+            ),
+            "抱歉，你在做什么？我正在放下手臂。"
         );
         assert_eq!(
             sanitize_translation_output("爆爆爆爆爆爆爆爆！", "オールマイト。"),

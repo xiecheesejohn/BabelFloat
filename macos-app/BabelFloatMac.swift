@@ -1432,6 +1432,18 @@ final class AudioLevelStore: ObservableObject {
 final class OverlayHoverStore: ObservableObject {
     @Published var isOverlayHovered: Bool = true
     @Published var isTempUnlockedByOption: Bool = false
+    @Published var copyToast: String? = nil
+    private var toastSeq: Int = 0
+
+    func showCopyToast(_ text: String) {
+        toastSeq &+= 1
+        let seq = toastSeq
+        copyToast = text
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.8) { [weak self] in
+            guard let self, self.toastSeq == seq else { return }
+            self.copyToast = nil
+        }
+    }
 }
 
 @MainActor
@@ -2089,7 +2101,9 @@ final class BabelViewModel: ObservableObject {
         let pb = NSPasteboard.general
         pb.clearContents()
         pb.setString(text, forType: .string)
-        statusMessage = notice ?? L("已复制到剪贴板", "Copied to clipboard")
+        let msg = notice ?? L("已复制到剪贴板", "Copied to clipboard")
+        statusMessage = msg
+        hoverStore.showCopyToast(msg)
     }
 
     enum CopySubtitleKind {
@@ -5888,6 +5902,148 @@ struct ModelRow: View {
 // OPPO ColorOS-Style Floating Subtitle SwiftUI View
 // ============================================================================
 
+/// Native AppKit drag surface so dragging the floating toolbar or minimized pill moves
+/// the window smoothly while keeping the subtitle text area 100% dedicated to text selection & Copy.
+struct WindowDragSurface: NSViewRepresentable {
+    final class DragView: NSView {
+        override var mouseDownCanMoveWindow: Bool { true }
+        override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+        override func mouseDown(with event: NSEvent) {
+            window?.performDrag(with: event)
+        }
+    }
+
+    func makeNSView(context: Context) -> DragView {
+        DragView()
+    }
+
+    func updateNSView(_ nsView: DragView, context: Context) {}
+}
+
+/// Floating subtitle line wrapper that keeps native drag-to-select (`⌘C` copyable) AND
+/// shows subtle 1-click Copy buttons (`译`/`T` and Bilingual) on hover.
+struct FloatingSubtitleLineView: View {
+    let seg: LiveSubtitle
+    let fontSize: CGFloat
+    let showOriginal: Bool
+    let isCinema: Bool
+    let isLatest: Bool
+    let isEn: Bool
+    let allowHoverActions: Bool
+    let onCopyTranslation: () -> Void
+    let onCopyBilingual: () -> Void
+
+    @State private var isHovered: Bool = false
+
+    private var hasDistinctTranslation: Bool {
+        !seg.translatedText.isEmpty && seg.translatedText != seg.sourceText
+    }
+
+    var body: some View {
+        ZStack(alignment: .topTrailing) {
+            if isCinema {
+                VStack(alignment: .center, spacing: 2) {
+                    if showOriginal || !hasDistinctTranslation {
+                        Text(seg.sourceText)
+                            .font(.system(
+                                size: hasDistinctTranslation ? max(12, fontSize - 1) : (fontSize + 1),
+                                weight: hasDistinctTranslation ? .medium : .semibold
+                            ))
+                            .italic(seg.isDraft && !hasDistinctTranslation)
+                            .foregroundColor(.white.opacity(isLatest ? (hasDistinctTranslation ? 0.90 : 0.98) : 0.72))
+                            .multilineTextAlignment(.center)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .textSelection(.enabled)
+                            .shadow(color: .black.opacity(0.98), radius: 1.5, x: 0, y: 1)
+                            .shadow(color: .black.opacity(0.90), radius: 5, x: 0, y: 2)
+                            .shadow(color: .black.opacity(0.65), radius: 12, x: 0, y: 3)
+                    }
+                    if hasDistinctTranslation {
+                        Text(seg.translatedText)
+                            .font(.system(size: fontSize + 2, weight: isLatest ? .bold : .semibold))
+                            .foregroundColor(.white.opacity(isLatest ? (seg.isDraft ? 0.96 : 1.0) : 0.82))
+                            .multilineTextAlignment(.center)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .textSelection(.enabled)
+                            .shadow(color: .black.opacity(0.98), radius: 1.5, x: 0, y: 1)
+                            .shadow(color: .black.opacity(0.92), radius: 6, x: 0, y: 2)
+                            .shadow(color: .black.opacity(0.70), radius: 14, x: 0, y: 3)
+                    }
+                }
+                .padding(.horizontal, 12)
+                .padding(.vertical, 3.5)
+                .background(
+                    RoundedRectangle(cornerRadius: 8)
+                        .fill(Color.black.opacity(isLatest ? 0.28 : 0.16))
+                        .blur(radius: 3.5)
+                )
+                .frame(maxWidth: .infinity, alignment: .center)
+            } else {
+                VStack(alignment: .leading, spacing: 2.5) {
+                    if showOriginal || !hasDistinctTranslation {
+                        Text(seg.sourceText)
+                            .font(.system(
+                                size: hasDistinctTranslation ? (fontSize - 2) : fontSize,
+                                weight: hasDistinctTranslation ? .regular : .medium
+                            ))
+                            .italic(seg.isDraft)
+                            .foregroundColor(
+                                hasDistinctTranslation
+                                    ? .white.opacity(seg.isDraft ? 0.5 : 0.76)
+                                    : .white.opacity(seg.isDraft ? 0.65 : 1.0)
+                            )
+                            .fixedSize(horizontal: false, vertical: true)
+                            .textSelection(.enabled)
+                    }
+                    if hasDistinctTranslation {
+                        Text(seg.translatedText)
+                            .font(.system(size: fontSize, weight: .medium))
+                            .foregroundColor(.white)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .textSelection(.enabled)
+                    }
+                }
+                .padding(.trailing, (allowHoverActions && isHovered) ? 54 : 0)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+
+            if allowHoverActions && isHovered {
+                HStack(spacing: 4) {
+                    if hasDistinctTranslation {
+                        Button(action: onCopyTranslation) {
+                            Text(isEn ? "T" : "译")
+                                .font(.system(size: 10, weight: .bold))
+                                .foregroundColor(.cyan)
+                                .frame(width: 20, height: 20)
+                                .background(Color(red: 0.08, green: 0.12, blue: 0.18).opacity(0.92))
+                                .overlay(RoundedRectangle(cornerRadius: 5).stroke(Color.cyan.opacity(0.45), lineWidth: 0.8))
+                                .cornerRadius(5)
+                        }
+                        .buttonStyle(.plain)
+                        .help(isEn ? "Copy translation" : "复制此条译文")
+                    }
+                    Button(action: onCopyBilingual) {
+                        Image(systemName: "doc.on.doc")
+                            .font(.system(size: 10))
+                            .foregroundColor(.white.opacity(0.92))
+                            .frame(width: 20, height: 20)
+                            .background(Color(red: 0.10, green: 0.12, blue: 0.16).opacity(0.92))
+                            .overlay(RoundedRectangle(cornerRadius: 5).stroke(Color.white.opacity(0.22), lineWidth: 0.8))
+                            .cornerRadius(5)
+                    }
+                    .buttonStyle(.plain)
+                    .help(isEn ? "Copy subtitle line" : "复制此条双语字幕")
+                }
+                .padding(.top, 2)
+                .padding(.trailing, isCinema ? 6 : 2)
+            }
+        }
+        .onHover { inside in
+            isHovered = inside
+        }
+    }
+}
+
 struct OppoFloatingSubtitleView: View {
     @ObservedObject var vm: BabelViewModel
     @ObservedObject var transcript: LiveTranscriptStore
@@ -5913,6 +6069,7 @@ struct OppoFloatingSubtitleView: View {
             }
             .padding(.horizontal, 12)
             .frame(width: 132, height: 40)
+            .background(WindowDragSurface())
             .background(.ultraThinMaterial)
             .background(Color(red: 0.08, green: 0.09, blue: 0.11).opacity(0.86))
             .cornerRadius(20)
@@ -5957,6 +6114,8 @@ struct OppoFloatingSubtitleView: View {
             contextLinesMenu
 
             Spacer(minLength: 4)
+                .frame(maxWidth: .infinity, minHeight: 20)
+                .background(WindowDragSurface())
 
             Button(action: { vm.isImmersiveMode.toggle() }) {
                 HStack(spacing: 3) {
@@ -6006,6 +6165,8 @@ struct OppoFloatingSubtitleView: View {
             .buttonStyle(.plain)
             .help(vm.L("鼠标穿透锁定", "Click-through lock"))
 
+            floatingCopyMenu
+
             moreActionsMenu
 
             Button(action: { vm.toggleStartStop() }) {
@@ -6028,10 +6189,56 @@ struct OppoFloatingSubtitleView: View {
         .padding(.horizontal, 12)
         .padding(.vertical, 7)
         .background(
-            vm.isImmersiveMode
-                ? Color(red: 0.06, green: 0.08, blue: 0.12).opacity(0.84)
-                : Color.white.opacity(0.08)
+            ZStack {
+                vm.isImmersiveMode
+                    ? Color(red: 0.06, green: 0.08, blue: 0.12).opacity(0.84)
+                    : Color.white.opacity(0.08)
+                WindowDragSurface()
+            }
         )
+    }
+
+    private var floatingCopyMenu: some View {
+        Menu {
+            if let last = transcript.segments.last {
+                let hasTr = !last.translatedText.isEmpty && last.translatedText != last.sourceText
+                if hasTr {
+                    Button(vm.L("复制最新一条译文", "Copy Latest Translation")) {
+                        vm.copyToClipboard(last.translatedText, notice: vm.L("已复制最新译文", "Copied latest translation"))
+                    }
+                }
+                Button(vm.L("复制最新一条双语", "Copy Latest Bilingual")) {
+                    let txt = hasTr ? "\(last.sourceText)\n\(last.translatedText)" : last.sourceText
+                    vm.copyToClipboard(txt, notice: vm.L("已复制最新字幕", "Copied latest subtitle"))
+                }
+                Divider()
+            }
+            Button(vm.L("复制全部译文", "Copy All Translations")) {
+                vm.copySubtitles(transcript.segments, kind: .translationsOnly)
+            }
+            Button(vm.L("复制全部双语字幕", "Copy All Bilingual")) {
+                vm.copySubtitles(transcript.segments, kind: .bilingual)
+            }
+            Button(vm.L("复制全部原文", "Copy All Originals")) {
+                vm.copySubtitles(transcript.segments, kind: .originalsOnly)
+            }
+            Divider()
+            Button(vm.L("复制 SRT 字幕内容", "Copy SRT Subtitle Text")) {
+                vm.copySubtitles(transcript.segments, kind: .srt)
+            }
+        } label: {
+            Image(systemName: "doc.on.doc")
+                .font(.system(size: 11.5))
+                .foregroundColor(transcript.segments.isEmpty ? .white.opacity(0.35) : .white.opacity(0.86))
+                .frame(width: 22, height: 22)
+                .contentShape(Rectangle())
+        }
+        .menuStyle(.button)
+        .buttonStyle(.plain)
+        .menuIndicator(.hidden)
+        .fixedSize()
+        .disabled(transcript.segments.isEmpty)
+        .help(vm.L("一键复制译文 / 双语 / SRT 字幕（正文也支持鼠标直接划选 ⌘C 复制）", "Copy translations, bilingual text, or SRT (text below is also directly selectable with ⌘C)"))
     }
 
     private func providerMenuLabel(_ item: ProviderListItem) -> String {
@@ -6339,42 +6546,22 @@ struct OppoFloatingSubtitleView: View {
                                     ForEach(cinemaLines) { seg in
                                         let hasDistinctTranslation = !seg.translatedText.isEmpty && seg.translatedText != seg.sourceText
                                         let isLatest = seg.id == cinemaLines.last?.id
-                                        VStack(alignment: .center, spacing: 2) {
-                                            if vm.showOriginal || !hasDistinctTranslation {
-                                                Text(seg.sourceText)
-                                                    .font(.system(
-                                                        size: hasDistinctTranslation ? max(12, vm.fontSize - 1) : (vm.fontSize + 1),
-                                                        weight: hasDistinctTranslation ? .medium : .semibold
-                                                    ))
-                                                    .italic(seg.isDraft && !hasDistinctTranslation)
-                                                    .foregroundColor(.white.opacity(isLatest ? (hasDistinctTranslation ? 0.90 : 0.98) : 0.72))
-                                                    .multilineTextAlignment(.center)
-                                                    .fixedSize(horizontal: false, vertical: true)
-                                                    .textSelection(.enabled)
-                                                    .shadow(color: .black.opacity(0.98), radius: 1.5, x: 0, y: 1)
-                                                    .shadow(color: .black.opacity(0.90), radius: 5, x: 0, y: 2)
-                                                    .shadow(color: .black.opacity(0.65), radius: 12, x: 0, y: 3)
+                                        FloatingSubtitleLineView(
+                                            seg: seg,
+                                            fontSize: vm.fontSize,
+                                            showOriginal: vm.showOriginal,
+                                            isCinema: true,
+                                            isLatest: isLatest,
+                                            isEn: vm.isEnglish,
+                                            allowHoverActions: !vm.isClickThrough,
+                                            onCopyTranslation: {
+                                                vm.copyToClipboard(seg.translatedText, notice: vm.L("已复制该条译文", "Copied translation"))
+                                            },
+                                            onCopyBilingual: {
+                                                let txt = hasDistinctTranslation ? "\(seg.sourceText)\n\(seg.translatedText)" : seg.sourceText
+                                                vm.copyToClipboard(txt, notice: vm.L("已复制该条字幕", "Copied subtitle"))
                                             }
-                                            if hasDistinctTranslation {
-                                                Text(seg.translatedText)
-                                                    .font(.system(size: vm.fontSize + 2, weight: isLatest ? .bold : .semibold))
-                                                    .foregroundColor(.white.opacity(isLatest ? (seg.isDraft ? 0.96 : 1.0) : 0.82))
-                                                    .multilineTextAlignment(.center)
-                                                    .fixedSize(horizontal: false, vertical: true)
-                                                    .textSelection(.enabled)
-                                                    .shadow(color: .black.opacity(0.98), radius: 1.5, x: 0, y: 1)
-                                                    .shadow(color: .black.opacity(0.92), radius: 6, x: 0, y: 2)
-                                                    .shadow(color: .black.opacity(0.70), radius: 14, x: 0, y: 3)
-                                            }
-                                        }
-                                        .padding(.horizontal, 12)
-                                        .padding(.vertical, 3.5)
-                                        .background(
-                                            RoundedRectangle(cornerRadius: 8)
-                                                .fill(Color.black.opacity(isLatest ? 0.28 : 0.16))
-                                                .blur(radius: 3.5)
                                         )
-                                        .frame(maxWidth: .infinity, alignment: .center)
                                         .contextMenu {
                                             if hasDistinctTranslation {
                                                 Button(vm.L("复制此条译文", "Copy Translation")) {
@@ -6436,31 +6623,22 @@ struct OppoFloatingSubtitleView: View {
                             let visible = Array(transcript.segments.suffix(60))
                             ForEach(visible) { seg in
                                 let hasDistinctTranslation = !seg.translatedText.isEmpty && seg.translatedText != seg.sourceText
-                                VStack(alignment: .leading, spacing: 2.5) {
-                                    if vm.showOriginal || !hasDistinctTranslation {
-                                        Text(seg.sourceText)
-                                            .font(.system(
-                                                size: hasDistinctTranslation ? (vm.fontSize - 2) : vm.fontSize,
-                                                weight: hasDistinctTranslation ? .regular : .medium
-                                            ))
-                                            .italic(seg.isDraft)
-                                            .foregroundColor(
-                                                hasDistinctTranslation
-                                                    ? .white.opacity(seg.isDraft ? 0.5 : 0.76)
-                                                    : .white.opacity(seg.isDraft ? 0.65 : 1.0)
-                                            )
-                                            .fixedSize(horizontal: false, vertical: true)
-                                            .textSelection(.enabled)
+                                FloatingSubtitleLineView(
+                                    seg: seg,
+                                    fontSize: vm.fontSize,
+                                    showOriginal: vm.showOriginal,
+                                    isCinema: false,
+                                    isLatest: seg.id == visible.last?.id,
+                                    isEn: vm.isEnglish,
+                                    allowHoverActions: !vm.isClickThrough,
+                                    onCopyTranslation: {
+                                        vm.copyToClipboard(seg.translatedText, notice: vm.L("已复制该条译文", "Copied translation"))
+                                    },
+                                    onCopyBilingual: {
+                                        let txt = hasDistinctTranslation ? "\(seg.sourceText)\n\(seg.translatedText)" : seg.sourceText
+                                        vm.copyToClipboard(txt, notice: vm.L("已复制该条字幕", "Copied subtitle"))
                                     }
-                                    if hasDistinctTranslation {
-                                        Text(seg.translatedText)
-                                            .font(.system(size: vm.fontSize, weight: .medium))
-                                            .foregroundColor(.white)
-                                            .fixedSize(horizontal: false, vertical: true)
-                                            .textSelection(.enabled)
-                                    }
-                                }
-                                .frame(maxWidth: .infinity, alignment: .leading)
+                                )
                                 .contextMenu {
                                     if !seg.isDraft {
                                         Button(vm.L("修改此条原文 / 译文...", "Edit Original / Translation...")) {
@@ -6655,6 +6833,28 @@ struct OppoFloatingSubtitleView: View {
                 }
             }
         )
+        .overlay(alignment: .bottom) {
+            if let toast = hover.copyToast {
+                HStack(spacing: 5) {
+                    Image(systemName: "checkmark.circle.fill")
+                        .font(.system(size: 11))
+                        .foregroundColor(.green)
+                    Text(toast)
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundColor(.white)
+                        .lineLimit(1)
+                }
+                .padding(.horizontal, 11)
+                .padding(.vertical, 5)
+                .background(Color(red: 0.08, green: 0.11, blue: 0.15).opacity(0.94))
+                .overlay(RoundedRectangle(cornerRadius: 12).stroke(Color.green.opacity(0.45), lineWidth: 0.9))
+                .cornerRadius(12)
+                .shadow(color: .black.opacity(0.45), radius: 8, x: 0, y: 2)
+                .padding(.bottom, 8)
+                .allowsHitTesting(false)
+                .transition(.opacity)
+            }
+        }
         .preferredColorScheme(.dark)
     }
 }
@@ -6663,6 +6863,47 @@ struct OppoFloatingSubtitleView: View {
 /// eliminating macOS's "click once to focus, click again to toggle" double-click friction!
 final class FirstMouseHostingView<Content: View>: NSHostingView<Content> {
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+}
+
+/// Borderless non-activating floating panel that STILL accepts key focus for native text
+/// drag-selection and direct `⌘C` / `⌘A` copy without yanking focus out of full-screen videos.
+final class FloatingSubtitlePanel: NSPanel {
+    override var canBecomeKey: Bool { true }
+    override var canBecomeMain: Bool { false }
+
+    override func sendEvent(_ event: NSEvent) {
+        if event.type == .leftMouseDown && !ignoresMouseEvents && !isKeyWindow {
+            makeKey()
+        }
+        super.sendEvent(event)
+    }
+
+    override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
+        if flags == .command, let chars = event.charactersIgnoringModifiers?.lowercased() {
+            switch chars {
+            case "c":
+                if NSApp.sendAction(#selector(NSText.copy(_:)), to: nil, from: self) {
+                    return true
+                }
+            case "a":
+                if NSApp.sendAction(#selector(NSText.selectAll(_:)), to: nil, from: self) {
+                    return true
+                }
+            case "v":
+                if NSApp.sendAction(#selector(NSText.paste(_:)), to: nil, from: self) {
+                    return true
+                }
+            case "x":
+                if NSApp.sendAction(#selector(NSText.cut(_:)), to: nil, from: self) {
+                    return true
+                }
+            default:
+                break
+            }
+        }
+        return super.performKeyEquivalent(with: event)
+    }
 }
 
 // ============================================================================
@@ -6678,6 +6919,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.regular)
+        setupMainMenu()
 
         // 1) Main Dashboard Window (History, Audio Playback, Settings)
         let win = NSWindow(
@@ -6711,7 +6953,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             height: height
         )
 
-        let p = NSPanel(
+        let p = FloatingSubtitlePanel(
             contentRect: rect,
             styleMask: [.borderless, .nonactivatingPanel, .resizable],
             backing: .buffered,
@@ -6725,7 +6967,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         p.isOpaque = false
         p.backgroundColor = .clear
         p.hasShadow = !vm.isImmersiveMode
-        p.isMovableByWindowBackground = true
+        p.becomesKeyOnlyIfNeeded = false
+        p.isMovableByWindowBackground = false
         p.contentView = FirstMouseHostingView(
             rootView: OppoFloatingSubtitleView(
                 vm: vm,
@@ -6905,6 +7148,30 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             sender.reply(toApplicationShouldTerminate: true)
         }
         return .terminateLater
+    }
+
+    private func setupMainMenu() {
+        let mainMenu = NSMenu()
+
+        let appMenuItem = NSMenuItem()
+        mainMenu.addItem(appMenuItem)
+        let appMenu = NSMenu()
+        appMenu.addItem(NSMenuItem(title: "Quit BabelFloat", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q"))
+        appMenuItem.submenu = appMenu
+
+        let editMenuItem = NSMenuItem()
+        mainMenu.addItem(editMenuItem)
+        let editMenu = NSMenu(title: "Edit")
+        editMenu.addItem(NSMenuItem(title: "Undo", action: Selector(("undo:")), keyEquivalent: "z"))
+        editMenu.addItem(NSMenuItem(title: "Redo", action: Selector(("redo:")), keyEquivalent: "Z"))
+        editMenu.addItem(NSMenuItem.separator())
+        editMenu.addItem(NSMenuItem(title: "Cut", action: #selector(NSText.cut(_:)), keyEquivalent: "x"))
+        editMenu.addItem(NSMenuItem(title: "Copy", action: #selector(NSText.copy(_:)), keyEquivalent: "c"))
+        editMenu.addItem(NSMenuItem(title: "Paste", action: #selector(NSText.paste(_:)), keyEquivalent: "v"))
+        editMenu.addItem(NSMenuItem(title: "Select All", action: #selector(NSText.selectAll(_:)), keyEquivalent: "a"))
+        editMenuItem.submenu = editMenu
+
+        NSApp.mainMenu = mainMenu
     }
 
     private func setupMenuBar() {

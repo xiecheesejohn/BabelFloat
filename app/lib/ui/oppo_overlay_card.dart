@@ -415,64 +415,99 @@ class _OppoOverlayCardState extends State<OppoOverlayCard> {
       opacity: opacityScale,
       child: Padding(
         padding: const EdgeInsets.only(bottom: 8),
-        child: Column(
+        child: Row(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            if (c.showOriginal || !hasDistinctTranslation)
-              Row(
+            Expanded(
+              child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  Container(
-                    margin: const EdgeInsets.only(top: 2, right: 6),
-                    padding:
-                        const EdgeInsets.symmetric(horizontal: 5, vertical: 1),
-                    decoration: BoxDecoration(
-                      color: badgeColor.withValues(alpha: 0.18),
-                      borderRadius: BorderRadius.circular(4),
+                  if (c.showOriginal || !hasDistinctTranslation)
+                    Row(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Container(
+                          margin: const EdgeInsets.only(top: 2, right: 6),
+                          padding: const EdgeInsets.symmetric(
+                              horizontal: 5, vertical: 1),
+                          decoration: BoxDecoration(
+                            color: badgeColor.withValues(alpha: 0.18),
+                            borderRadius: BorderRadius.circular(4),
+                          ),
+                          child: Text(
+                            seg.source.label(c.isEnglish),
+                            style: TextStyle(
+                              color: badgeColor,
+                              fontSize: 10,
+                              fontWeight: FontWeight.w600,
+                            ),
+                          ),
+                        ),
+                        Expanded(
+                          child: SelectableText(
+                            seg.sourceText,
+                            style: TextStyle(
+                              color: hasDistinctTranslation
+                                  ? (isDraft ? Colors.white54 : Colors.white70)
+                                  : (isDraft ? Colors.white60 : Colors.white),
+                              fontSize: hasDistinctTranslation
+                                  ? (c.fontSize - 2).clamp(11.0, 20.0)
+                                  : c.fontSize,
+                              fontWeight: hasDistinctTranslation
+                                  ? FontWeight.normal
+                                  : FontWeight.w500,
+                              fontStyle: isDraft
+                                  ? FontStyle.italic
+                                  : FontStyle.normal,
+                              height: 1.35,
+                            ),
+                          ),
+                        ),
+                      ],
                     ),
-                    child: Text(
-                      seg.source.label(c.isEnglish),
-                      style: TextStyle(
-                        color: badgeColor,
-                        fontSize: 10,
-                        fontWeight: FontWeight.w600,
+                  if (hasDistinctTranslation)
+                    Padding(
+                      padding: EdgeInsets.only(top: c.showOriginal ? 2 : 0),
+                      child: SelectableText(
+                        seg.translatedText,
+                        style: TextStyle(
+                          color: Colors.white,
+                          fontSize: c.fontSize,
+                          fontWeight: FontWeight.w500,
+                          height: 1.38,
+                        ),
                       ),
                     ),
-                  ),
-                  Expanded(
-                    child: SelectableText(
-                      seg.sourceText,
-                      style: TextStyle(
-                        color: hasDistinctTranslation
-                            ? (isDraft ? Colors.white54 : Colors.white70)
-                            : (isDraft ? Colors.white60 : Colors.white),
-                        fontSize: hasDistinctTranslation
-                            ? (c.fontSize - 2).clamp(11.0, 20.0)
-                            : c.fontSize,
-                        fontWeight: hasDistinctTranslation
-                            ? FontWeight.normal
-                            : FontWeight.w500,
-                        fontStyle:
-                            isDraft ? FontStyle.italic : FontStyle.normal,
-                        height: 1.35,
-                      ),
-                    ),
-                  ),
                 ],
               ),
-            if (hasDistinctTranslation)
-              Padding(
-                padding: EdgeInsets.only(top: c.showOriginal ? 2 : 0),
-                child: SelectableText(
-                  seg.translatedText,
-                  style: TextStyle(
-                    color: Colors.white,
-                    fontSize: c.fontSize,
-                    fontWeight: FontWeight.w500,
-                    height: 1.38,
+            ),
+            IconButton(
+              tooltip: hasDistinctTranslation
+                  ? c.t('复制此条译文', 'Copy translation')
+                  : c.t('复制此条字幕', 'Copy caption'),
+              padding: EdgeInsets.zero,
+              constraints: const BoxConstraints(minWidth: 26, minHeight: 26),
+              iconSize: 14,
+              color: Colors.white38,
+              hoverColor: Colors.white12,
+              onPressed: () async {
+                final messenger = ScaffoldMessenger.of(context);
+                final textToCopy =
+                    hasDistinctTranslation ? seg.translatedText : seg.sourceText;
+                final msg = hasDistinctTranslation
+                    ? c.t('已复制该条译文', 'Copied translation')
+                    : c.t('已复制该条字幕', 'Copied caption');
+                await c.copyText(textToCopy);
+                if (!mounted) return;
+                messenger.showSnackBar(
+                  SnackBar(
+                    duration: const Duration(milliseconds: 1400),
+                    content: Text(msg),
                   ),
-                ),
-              ),
+                );
+              },
+              icon: const Icon(Icons.copy_rounded),
+            ),
           ],
         ),
       ),

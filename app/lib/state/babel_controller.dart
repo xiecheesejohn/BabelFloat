@@ -941,6 +941,14 @@ class BabelAppController extends ChangeNotifier {
     }
   }
 
+  Future<void> copyText(String text, {String? notice}) async {
+    final trimmed = text.trim();
+    if (trimmed.isEmpty) return;
+    await Clipboard.setData(ClipboardData(text: trimmed));
+    lastNotice = notice ?? t('已复制到剪贴板', 'Copied to clipboard');
+    notifyListeners();
+  }
+
   Future<void> copySegments(
     List<SubtitleSegment> segs, {
     required String mode,
