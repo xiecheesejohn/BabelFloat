@@ -17,7 +17,7 @@ env:
 jobs:
   build-macos:
     name: macOS (arm64 Native SwiftUI)
-    runs-on: macos-14
+    runs-on: macos-15
     steps:
       - uses: actions/checkout@v4
 
@@ -29,11 +29,14 @@ jobs:
 
       - name: Run Rust unit tests
         working-directory: rust
-        run: cargo test --release -p babel-core -p babel-asr -p babel-mt -p babel-storage -p babel-audio
+        run: |
+          mkdir -p target/release/deps
+          cargo test --release -p babel-core -p babel-asr -p babel-mt -p babel-storage -p babel-audio
 
       - name: Build Rust engine (babel-bridge & babel-whisper)
         working-directory: rust
         run: |
+          mkdir -p target/release/deps
           cargo build --release -p babel-bridge
           cargo build --release -p babel-whisper
 
@@ -76,11 +79,14 @@ jobs:
 
       - name: Run Rust unit tests
         working-directory: rust
-        run: cargo test --release -p babel-core -p babel-asr -p babel-mt -p babel-storage -p babel-audio
+        run: |
+          mkdir -p target/release/deps
+          cargo test --release -p babel-core -p babel-asr -p babel-mt -p babel-storage -p babel-audio
 
       - name: Build Rust engine (babel-bridge & babel-whisper)
         working-directory: rust
         run: |
+          mkdir -p target/release/deps
           cargo build --release -p babel-bridge
           cargo build --release -p babel-whisper
 
@@ -101,11 +107,12 @@ jobs:
           mkdir -p "$LIB_DIR" artifacts
           cp -f rust/target/release/libbabel_bridge.so "$LIB_DIR/"
           cp -f rust/target/release/libbabel_whisper.so "$LIB_DIR/" || true
-          find rust/target/release/deps -maxdepth 1 \( -name 'libsherpa-onnx*.so*' -o -name 'libonnxruntime*.so*' \) -exec cp -af {} "$LIB_DIR/" \;
+          find rust/target/release/deps -maxdepth 1 \( -name 'libsherpa-onnx*.so*' -o -name 'libonnxruntime*.so*' -o -name 'libcargs*.so*' \) -exec cp -af {} "$LIB_DIR/" \;
           patchelf --set-rpath '$ORIGIN' "$LIB_DIR/libbabel_bridge.so" || true
           if [ -f "$LIB_DIR/libbabel_whisper.so" ]; then
             patchelf --set-rpath '$ORIGIN' "$LIB_DIR/libbabel_whisper.so" || true
           fi
+          ls -lh "$LIB_DIR"
           tar -czf artifacts/BabelFloat-linux-x64.tar.gz -C "$BUNDLE_DIR" .
 
       - uses: actions/upload-artifact@v4
@@ -136,15 +143,20 @@ jobs:
         working-directory: rust
         shell: pwsh
         run: |
+          New-Item -ItemType Directory -Force -Path "target\release\deps" | Out-Null
           cargo build --release -p babel-bridge
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cargo build --release -p babel-whisper
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Build Flutter Windows release
         working-directory: app
         shell: pwsh
         run: |
           flutter pub get
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           flutter build windows --release
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Bundle Rust DLLs & package zip
         shell: pwsh
@@ -155,9 +167,10 @@ jobs:
           if (Test-Path "rust\target\release\babel_whisper.dll") {
             Copy-Item "rust\target\release\babel_whisper.dll" $outDir -Force
           }
-          Get-ChildItem -Path "rust\target\release\deps" -Include "*sherpa-onnx*.dll","*onnxruntime*.dll" -Recurse | ForEach-Object {
+          Get-ChildItem -Path "rust\target\release\deps" -Include "*sherpa-onnx*.dll","*onnxruntime*.dll","*cargs*.dll" -Recurse | ForEach-Object {
             Copy-Item $_.FullName $outDir -Force
           }
+          Get-ChildItem $outDir | Select-Object Name, Length
           Compress-Archive -Path "$outDir\*" -DestinationPath "artifacts\BabelFloat-windows-x64.zip" -Force
 
       - uses: actions/upload-artifact@v4
@@ -176,18 +189,27 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y clang libclang-dev cmake ninja-build pkg-config
 
-      - uses: actions/setup-java@v4
+      - uses: actions/setup-java@v5
         with:
           distribution: temurin
           java-version: '17'
 
-      - uses: android-actions/setup-android@v3
-
-      - name: Install Android NDK 27
+      - name: Locate preinstalled Android SDK & NDK
         run: |
-          yes | sdkmanager --licenses || true
-          sdkmanager "ndk;27.0.12077973"
-          echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/27.0.12077973" >> "$GITHUB_ENV"
+          echo "ANDROID_HOME=$ANDROID_HOME"
+          NDK_DIR="${ANDROID_NDK_LATEST_HOME:-}"
+          if [ -z "$NDK_DIR" ] || [ ! -d "$NDK_DIR" ]; then
+            NDK_DIR="$(ls -d "$ANDROID_HOME"/ndk/* 2>/dev/null | sort -V | tail -n 1 || true)"
+          fi
+          if [ -z "$NDK_DIR" ] || [ ! -d "$NDK_DIR" ]; then
+            SDKMGR="$(find "$ANDROID_HOME/cmdline-tools" -name sdkmanager | head -n 1)"
+            yes | "$SDKMGR" --licenses || true
+            "$SDKMGR" "ndk;27.0.12077973"
+            NDK_DIR="$ANDROID_HOME/ndk/27.0.12077973"
+          fi
+          echo "Using Android NDK: $NDK_DIR"
+          echo "ANDROID_NDK_HOME=$NDK_DIR" >> "$GITHUB_ENV"
+          echo "ANDROID_NDK_ROOT=$NDK_DIR" >> "$GITHUB_ENV"
 
       - uses: dtolnay/rust-toolchain@stable
         with:
@@ -208,15 +230,14 @@ jobs:
       - name: Build Android Rust native library (arm64-v8a)
         working-directory: rust
         run: |
-          export ANDROID_NDK_ROOT="$ANDROID_NDK_HOME"
-          mkdir -p ../app/android/app/src/main/jniLibs/arm64-v8a
+          mkdir -p target/aarch64-linux-android/release/deps ../app/android/app/src/main/jniLibs/arm64-v8a
           cargo ndk -t arm64-v8a -p 29 -o ../app/android/app/src/main/jniLibs build --release -p babel-bridge --no-default-features --features local-asr
           # Bundle prebuilt sherpa-onnx + onnxruntime + libc++_shared for Android arm64-v8a
           find target/aarch64-linux-android/release "$HOME/.cache/sherpa-rs" \
-            \( -name 'libsherpa-onnx-c-api.so' -o -name 'libonnxruntime*.so' \) \
-            -path '*arm64*' -o \( -path 'target/aarch64-linux-android/release/*' \( -name 'libsherpa-onnx-c-api.so' -o -name 'libonnxruntime*.so' \) \) 2>/dev/null | while read -r f; do
-            cp -f "$f" ../app/android/app/src/main/jniLibs/arm64-v8a/
-          done || true
+            \( -name 'libsherpa-onnx-c-api.so' -o -name 'libonnxruntime*.so' \) 2>/dev/null \
+            | grep -E 'aarch64|arm64-v8a' | while read -r f; do
+              cp -f "$f" ../app/android/app/src/main/jniLibs/arm64-v8a/
+            done || true
           LIBCPP="$(find "$ANDROID_NDK_HOME" -path '*/aarch64-linux-android/libc++_shared.so' | head -n 1)"
           if [ -n "$LIBCPP" ]; then
             cp -f "$LIBCPP" ../app/android/app/src/main/jniLibs/arm64-v8a/
