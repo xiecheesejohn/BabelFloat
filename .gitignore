@@ -1,0 +1,54 @@
+# OS & IDE
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+*.iml
+
+# Rust
+/rust/target/
+/rust/babel_data/
+**/*.rs.bk
+
+# Distribution & packaged binaries
+/dist/
+*.dmg
+*.AppImage
+*.apk
+*.aab
+*.msix
+*.log
+
+# Flutter / Dart
+/app/.dart_tool/
+/app/.flutter-plugins
+/app/.flutter-plugins-dependencies
+/app/build/
+/app/.packages
+/app/pubspec.lock
+
+# Native build artifacts
+/app/macos/Flutter/ephemeral/
+/app/windows/flutter/ephemeral/
+/app/linux/flutter/ephemeral/
+/app/android/.gradle/
+/app/android/local.properties
+/app/android/app/src/main/jniLibs/
+/app/macos/Frameworks/
+
+# Local bundled models (downloaded via scripts/fetch_models.py)
+/models/*
+!/models/README.md
+/app/macos/Runner/Resources/models/
+/app/windows/runner/resources/models/
+/app/linux/data/models/
+/app/android/app/src/main/assets/models/
+
+# Recordings & scratch
+*.wav
+*.m4a
+*.ogg
+*.db
+*.sqlite
+*.db-shm
+*.db-wal

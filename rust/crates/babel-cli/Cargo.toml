@@ -1,0 +1,11 @@
+[package]
+name = "babel-cli"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+babel-core.workspace = true
+babel-bridge = { path = "../babel-bridge" }
+anyhow.workspace = true
+hound.workspace = true
+tracing-subscriber.workspace = true

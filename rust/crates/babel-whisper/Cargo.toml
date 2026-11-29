@@ -1,0 +1,14 @@
+[package]
+name = "babel-whisper"
+version.workspace = true
+edition.workspace = true
+
+[lib]
+name = "babel_whisper"
+crate-type = ["cdylib"]
+
+[dependencies]
+whisper-rs = "0.16.0"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+whisper-rs = { version = "0.16.0", features = ["metal"] }

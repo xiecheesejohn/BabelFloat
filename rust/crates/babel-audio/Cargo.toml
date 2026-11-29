@@ -1,0 +1,11 @@
+[package]
+name = "babel-audio"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+babel-core.workspace = true
+anyhow.workspace = true
+cpal.workspace = true
+parking_lot.workspace = true
+tracing.workspace = true

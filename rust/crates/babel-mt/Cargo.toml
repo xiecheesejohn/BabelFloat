@@ -1,0 +1,21 @@
+[package]
+name = "babel-mt"
+version.workspace = true
+edition.workspace = true
+
+[features]
+default = ["llama"]
+llama = ["dep:llama-cpp-2"]
+
+[dependencies]
+babel-core.workspace = true
+anyhow.workspace = true
+parking_lot.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tracing.workspace = true
+ureq.workspace = true
+llama-cpp-2 = { version = "0.1.161", default-features = false, optional = true }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+llama-cpp-2 = { version = "0.1.161", default-features = false, features = ["metal"], optional = true }
