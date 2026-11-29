@@ -23,9 +23,16 @@ jobs:
 
       - uses: dtolnay/rust-toolchain@stable
 
+      - name: Cache sherpa-rs prebuilt binaries
+        uses: actions/cache@v4
+        with:
+          path: ~/Library/Caches/sherpa-rs
+          key: sherpa-rs-macos-v3-${{ hashFiles('rust/Cargo.lock') }}
+
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: rust
+          shared-key: rust-macos-v3
 
       - name: Run Rust unit tests
         working-directory: rust
@@ -68,9 +75,16 @@ jobs:
 
       - uses: dtolnay/rust-toolchain@stable
 
+      - name: Cache sherpa-rs prebuilt binaries
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/sherpa-rs
+          key: sherpa-rs-linux-v3-${{ hashFiles('rust/Cargo.lock') }}
+
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: rust
+          shared-key: rust-linux-v3
 
       - uses: subosito/flutter-action@v2
         with:
@@ -107,7 +121,7 @@ jobs:
           mkdir -p "$LIB_DIR" artifacts
           cp -f rust/target/release/libbabel_bridge.so "$LIB_DIR/"
           cp -f rust/target/release/libbabel_whisper.so "$LIB_DIR/" || true
-          find rust/target/release/deps -maxdepth 1 \( -name 'libsherpa-onnx*.so*' -o -name 'libonnxruntime*.so*' -o -name 'libcargs*.so*' \) -exec cp -af {} "$LIB_DIR/" \;
+          find rust/target/release/deps ~/.cache/sherpa-rs \( -name 'libsherpa-onnx*.so*' -o -name 'libonnxruntime*.so*' -o -name 'libcargs*.so*' \) -exec cp -af {} "$LIB_DIR/" \; 2>/dev/null || true
           patchelf --set-rpath '$ORIGIN' "$LIB_DIR/libbabel_bridge.so" || true
           if [ -f "$LIB_DIR/libbabel_whisper.so" ]; then
             patchelf --set-rpath '$ORIGIN' "$LIB_DIR/libbabel_whisper.so" || true
@@ -130,9 +144,16 @@ jobs:
 
       - uses: dtolnay/rust-toolchain@stable
 
+      - name: Cache sherpa-rs prebuilt binaries
+        uses: actions/cache@v4
+        with:
+          path: ~\AppData\Local\sherpa-rs
+          key: sherpa-rs-windows-v3-${{ hashFiles('rust/Cargo.lock') }}
+
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: rust
+          shared-key: rust-windows-v3
 
       - uses: subosito/flutter-action@v2
         with:
@@ -167,8 +188,13 @@ jobs:
           if (Test-Path "rust\target\release\babel_whisper.dll") {
             Copy-Item "rust\target\release\babel_whisper.dll" $outDir -Force
           }
-          Get-ChildItem -Path "rust\target\release\deps" -Include "*sherpa-onnx*.dll","*onnxruntime*.dll","*cargs*.dll" -Recurse | ForEach-Object {
-            Copy-Item $_.FullName $outDir -Force
+          $dllSources = @("rust\target\release\deps", "$env:LOCALAPPDATA\sherpa-rs")
+          foreach ($src in $dllSources) {
+            if (Test-Path $src) {
+              Get-ChildItem -Path $src -Include "*sherpa-onnx*.dll","*onnxruntime*.dll","*cargs*.dll" -Recurse | ForEach-Object {
+                Copy-Item $_.FullName $outDir -Force
+              }
+            }
           }
           Get-ChildItem $outDir | Select-Object Name, Length
           Compress-Archive -Path "$outDir\*" -DestinationPath "artifacts\BabelFloat-windows-x64.zip" -Force
@@ -215,9 +241,16 @@ jobs:
         with:
           targets: aarch64-linux-android
 
+      - name: Cache sherpa-rs prebuilt binaries
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/sherpa-rs
+          key: sherpa-rs-android-v3-${{ hashFiles('rust/Cargo.lock') }}
+
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: rust
+          shared-key: rust-android-v3
 
       - name: Install cargo-ndk
         run: cargo install cargo-ndk --locked
@@ -229,6 +262,8 @@ jobs:
 
       - name: Build Android Rust native library (arm64-v8a)
         working-directory: rust
+        env:
+          SHERPA_SKIP_GENERATE_BINDINGS: "1"
         run: |
           mkdir -p target/aarch64-linux-android/release/deps ../app/android/app/src/main/jniLibs/arm64-v8a
           cargo ndk -t arm64-v8a --platform 29 -o ../app/android/app/src/main/jniLibs build --release -p babel-bridge --no-default-features --features local-asr
