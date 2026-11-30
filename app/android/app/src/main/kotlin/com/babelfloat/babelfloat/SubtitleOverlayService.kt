@@ -317,12 +317,11 @@ class SubtitleOverlayService : Service() {
                 @Suppress("DEPRECATION")
                 WindowManager.LayoutParams.TYPE_PHONE
             },
-            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
-                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE,
             PixelFormat.TRANSLUCENT,
         ).apply {
             gravity = Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL
-            y = dp(72f)
+            y = dp(96f)
         }
 
         val bg = GradientDrawable().apply {
@@ -360,8 +359,8 @@ class SubtitleOverlayService : Service() {
 
         var startY = 0
         var touchY = 0f
-        val maxY = (resources.displayMetrics.heightPixels - dp(160f)).coerceAtLeast(dp(80f))
-        val minY = dp(24f)
+        val maxY = (resources.displayMetrics.heightPixels - dp(200f)).coerceAtLeast(dp(96f))
+        val minY = dp(48f)
         container.setOnTouchListener { _, event ->
             when (event.action) {
                 MotionEvent.ACTION_DOWN -> {

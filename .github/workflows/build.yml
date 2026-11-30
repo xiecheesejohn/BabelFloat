@@ -261,6 +261,12 @@ jobs:
           restore-keys: |
             sherpa-rs-android-v3-
 
+      - name: Cache 16KB-aligned ONNX Runtime Android AAR
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/onnxruntime-android
+          key: onnxruntime-android-1.22.0
+
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: rust
@@ -278,11 +284,12 @@ jobs:
         working-directory: rust
         run: |
           if ! find ~/.cache/sherpa-rs -name 'libsherpa-onnx*.so' 2>/dev/null | grep -q .; then rm -rf target/aarch64-linux-android/release/build/sherpa-rs-sys* target/aarch64-linux-android/release/.fingerprint/sherpa-rs-sys*; fi
+          rm -rf ../app/android/app/src/main/jniLibs/arm64-v8a
           mkdir -p target/aarch64-linux-android/release/deps ../app/android/app/src/main/jniLibs/arm64-v8a
           cargo ndk -t arm64-v8a --platform 29 -o ../app/android/app/src/main/jniLibs build --release -p babel-bridge --no-default-features --features local-asr
-          # Bundle prebuilt sherpa-onnx + onnxruntime + libc++_shared for Android arm64-v8a
+          # Bundle 64-bit 16KB-aligned sherpa-onnx C API + official 16KB-aligned ONNX Runtime 1.22.0 + libc++_shared
           python3 - <<'PY'
-          import os, shutil, struct
+          import os, shutil, struct, sys, urllib.request, zipfile
 
           out_dir = "../app/android/app/src/main/jniLibs/arm64-v8a"
           roots = ["target/aarch64-linux-android/release", os.path.expanduser("~/.cache/sherpa-rs")]
@@ -298,23 +305,40 @@ jobs:
             except OSError:
               return False
 
-          candidates = {}
+          # 1. Pick 64-bit arm64-v8a libsherpa-onnx-c-api.so only (skip unused cxx/jni libs)
+          sherpa_candidates = []
           for root in roots:
             if not os.path.isdir(root):
               continue
             for dirpath, _, filenames in os.walk(root):
               for fn in filenames:
-                if (fn.startswith("libsherpa-onnx") or fn.startswith("libonnxruntime")) and fn.endswith(".so"):
+                if fn == "libsherpa-onnx-c-api.so":
                   full = os.path.join(dirpath, fn)
                   if is_aarch64_elf(full):
-                    candidates.setdefault(fn, []).append(full)
+                    sherpa_candidates.append(full)
+          if not sherpa_candidates:
+            print("ERROR: Could not find 64-bit AArch64 libsherpa-onnx-c-api.so", file=sys.stderr)
+            sys.exit(1)
+          sherpa_candidates.sort(key=lambda p: (0 if "/arm64-v8a/" in p else 1, p))
+          shutil.copy2(sherpa_candidates[0], os.path.join(out_dir, "libsherpa-onnx-c-api.so"))
+          print(f"Selected arm64-v8a libsherpa-onnx-c-api.so: {sherpa_candidates[0]}")
 
-          for fn, paths in sorted(candidates.items()):
-            # Prefer paths explicitly scoped to arm64-v8a when multiple matches exist
-            paths.sort(key=lambda p: (0 if "/arm64-v8a/" in p else 1, p))
-            chosen = paths[0]
-            shutil.copy2(chosen, os.path.join(out_dir, fn))
-            print(f"Selected arm64-v8a {fn}: {chosen}")
+          # 2. Bundle official 16KB-aligned libonnxruntime.so (v1.22.0, backward-compatible OrtGetApiBase v1..22)
+          # Replaces sherpa-onnx v1.12.9's 4KB-aligned libonnxruntime.so 1.17.1 so Android 15/16 16KB devices work.
+          ort_ver = "1.22.0"
+          cache_dir = os.path.expanduser("~/.cache/onnxruntime-android")
+          os.makedirs(cache_dir, exist_ok=True)
+          aar_path = os.path.join(cache_dir, f"onnxruntime-android-{ort_ver}.aar")
+          if not os.path.exists(aar_path) or os.path.getsize(aar_path) < 10_000_000:
+            url = f"https://repo1.maven.org/maven2/com/microsoft/onnxruntime/onnxruntime-android/{ort_ver}/onnxruntime-android-{ort_ver}.aar"
+            print(f"Downloading 16KB-aligned ONNX Runtime {ort_ver} from {url} ...")
+            urllib.request.urlretrieve(url, aar_path)
+          with zipfile.ZipFile(aar_path, "r") as zf:
+            ort_bytes = zf.read("jni/arm64-v8a/libonnxruntime.so")
+          ort_dst = os.path.join(out_dir, "libonnxruntime.so")
+          with open(ort_dst, "wb") as f:
+            f.write(ort_bytes)
+          print(f"Extracted 16KB-aligned libonnxruntime.so ({len(ort_bytes)} bytes) from onnxruntime-android-{ort_ver}.aar")
           PY
           LIBCPP="$(find "$ANDROID_NDK_HOME" -path '*/aarch64-linux-android/libc++_shared.so' | head -n 1)"
           if [ -n "$LIBCPP" ]; then
@@ -358,6 +382,10 @@ jobs:
               struct.unpack_from("<IIQQQQQQ", data, e_phoff + i * e_phentsize)
               for i in range(e_phnum)
             ]
+            bad_16k = []
+            for idx, (pt, _, po, pva, _, _, _, pa) in enumerate(phdrs):
+              if pt == 1 and (pa < 0x4000 or (po % 0x4000) != (pva % 0x4000)):
+                bad_16k.append((idx, hex(po), hex(pva), hex(pa)))
             def va2off(va):
               for pt, _, po, pva, _, pfsz, _, _ in phdrs:
                 if pt == 1 and pva <= va < pva + pfsz:
@@ -402,7 +430,7 @@ jobs:
                     name = cstr(s_off + st_name)
                     if name:
                       dynsym.add(name)
-            return needed, dynsym
+            return needed, dynsym, bad_16k
 
           for fn in sorted(present):
             if not fn.endswith(".so"):
@@ -411,9 +439,12 @@ jobs:
             if info is None:
               print(f"ERROR: {fn} is not a 64-bit AArch64 ELF!", file=sys.stderr)
               sys.exit(1)
-            needed, dynsym = info
+            needed, dynsym, bad_16k = info
+            if bad_16k:
+              print(f"ERROR: {fn} is NOT 16KB page-size aligned: {bad_16k}", file=sys.stderr)
+              sys.exit(1)
             unresolved = [n for n in needed if n not in present and n not in sys_libs]
-            print(f"Verified ELF arm64-v8a {fn}: NEEDED={needed}")
+            print(f"Verified 16KB ELF arm64-v8a {fn}: NEEDED={needed}")
             if unresolved:
               print(f"ERROR: {fn} has unresolved DT_NEEDED entries: {unresolved}", file=sys.stderr)
               sys.exit(1)
@@ -430,6 +461,9 @@ jobs:
                 print(f"ERROR: libbabel_bridge.so missing exported symbols: {missing_syms}", file=sys.stderr)
                 sys.exit(1)
               print("Verified all required exported symbols in libbabel_bridge.so")
+            if fn == "libonnxruntime.so" and "OrtGetApiBase" not in dynsym:
+              print("ERROR: libonnxruntime.so does not export OrtGetApiBase!", file=sys.stderr)
+              sys.exit(1)
           PY
 
       - name: Build Android release APK (arm64-v8a)
@@ -438,7 +472,7 @@ jobs:
           flutter pub get
           flutter build apk --release --target-platform android-arm64
 
-      - name: Verify Android APK native libraries
+      - name: Verify Android APK native libraries (64-bit & 16KB page-size)
         run: |
           python3 - <<'PY'
           import struct, sys, zipfile
@@ -450,8 +484,9 @@ jobs:
             "lib/arm64-v8a/libonnxruntime.so",
             "lib/arm64-v8a/libc++_shared.so",
           }
-          with zipfile.ZipFile(apk_path, "r") as zf:
-            lib_entries = [i.filename for i in zf.infolist() if i.filename.startswith("lib/") and i.filename.endswith(".so")]
+          with zipfile.ZipFile(apk_path, "r") as zf, open(apk_path, "rb") as fp:
+            infos = [i for i in zf.infolist() if i.filename.startswith("lib/") and i.filename.endswith(".so")]
+            lib_entries = [i.filename for i in infos]
             non_arm64 = [p for p in lib_entries if not p.startswith("lib/arm64-v8a/")]
             if non_arm64:
               print(f"ERROR: Non-arm64 native libs leaked into APK: {non_arm64}", file=sys.stderr)
@@ -460,12 +495,30 @@ jobs:
             if missing:
               print(f"ERROR: Required native libs missing from APK: {missing}", file=sys.stderr)
               sys.exit(1)
-            for p in sorted(lib_entries):
-              hdr = zf.read(p)[:20]
-              if len(hdr) < 20 or hdr[:4] != b"\x7fELF" or hdr[4] != 2 or struct.unpack_from("<HH", hdr, 16)[1] != 183:
+            for info in sorted(infos, key=lambda x: x.filename):
+              p = info.filename
+              if info.compress_type != 0:
+                print(f"ERROR: APK entry {p} is compressed (compress_type={info.compress_type}); 16KB devices require uncompressed alignment!", file=sys.stderr)
+                sys.exit(1)
+              fp.seek(info.header_offset)
+              lhdr = fp.read(30)
+              _, _, _, _, _, _, _, _, _, fname_len, extra_len = struct.unpack("<IHHHHHIIIHH", lhdr)
+              data_offset = info.header_offset + 30 + fname_len + extra_len
+              if data_offset % 16384 != 0:
+                print(f"ERROR: APK entry {p} data_offset 0x{data_offset:x} is NOT 16KB zip-aligned!", file=sys.stderr)
+                sys.exit(1)
+              data = zf.read(p)
+              if len(data) < 64 or data[:4] != b"\x7fELF" or data[4] != 2 or struct.unpack_from("<HH", data, 16)[1] != 183:
                 print(f"ERROR: APK entry {p} is NOT a 64-bit AArch64 ELF!", file=sys.stderr)
                 sys.exit(1)
-              print(f"Verified APK arm64-v8a ELF: {p}")
+              e_phoff, _ = struct.unpack_from("<QQ", data, 32)
+              e_phentsize, e_phnum = struct.unpack_from("<HH", data, 54)
+              for idx in range(e_phnum):
+                pt, _, po, pva, _, _, _, pa = struct.unpack_from("<IIQQQQQQ", data, e_phoff + idx * e_phentsize)
+                if pt == 1 and (pa < 0x4000 or (po % 0x4000) != (pva % 0x4000)):
+                  print(f"ERROR: APK entry {p} PT_LOAD[{idx}] is NOT 16KB aligned (align={hex(pa)}, off={hex(po)}, va={hex(pva)})!", file=sys.stderr)
+                  sys.exit(1)
+              print(f"Verified APK 16KB arm64-v8a ELF (zip off=0x{data_offset:x}): {p}")
           PY
 
       - name: Prepare Android artifact

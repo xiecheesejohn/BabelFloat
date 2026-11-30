@@ -63,6 +63,10 @@ class BabelAppController extends ChangeNotifier {
   bool overlayLocked = false;
   bool standaloneOverlayMode = false;
   bool androidOverlayRunning = false;
+  double androidTopInsetDp = 0.0;
+  double androidBottomInsetDp = 0.0;
+  double androidLeftInsetDp = 0.0;
+  double androidRightInsetDp = 0.0;
   int subtitleContextLines = 2; // Adjustable 1..6 lines, default 2
   double fontSize = 15.0;
   double overlayOpacity = 0.86;
@@ -141,6 +145,7 @@ class BabelAppController extends ChangeNotifier {
     }
 
     if (Platform.isAndroid) {
+      await refreshAndroidWindowInsets();
       await refreshAndroidPermissions();
       await syncAndroidDownloadState();
     }
@@ -429,6 +434,30 @@ class BabelAppController extends ChangeNotifier {
     androidOnboardingDone = true;
     notifyListeners();
     _saveSettings();
+  }
+
+  Future<void> refreshAndroidWindowInsets() async {
+    if (!Platform.isAndroid) return;
+    try {
+      final raw = await _platformChannel
+          .invokeMapMethod<dynamic, dynamic>('getSafeWindowInsets');
+      if (raw != null) {
+        final top = (raw['top'] as num?)?.toDouble() ?? 0.0;
+        final bottom = (raw['bottom'] as num?)?.toDouble() ?? 0.0;
+        final left = (raw['left'] as num?)?.toDouble() ?? 0.0;
+        final right = (raw['right'] as num?)?.toDouble() ?? 0.0;
+        if (top != androidTopInsetDp ||
+            bottom != androidBottomInsetDp ||
+            left != androidLeftInsetDp ||
+            right != androidRightInsetDp) {
+          androidTopInsetDp = top;
+          androidBottomInsetDp = bottom;
+          androidLeftInsetDp = left;
+          androidRightInsetDp = right;
+          notifyListeners();
+        }
+      }
+    } catch (_) {}
   }
 
   Future<void> refreshAndroidPermissions() async {
@@ -980,9 +1009,20 @@ class BabelAppController extends ChangeNotifier {
 
   Future<void> startCapture() async {
     if (_ffi == null) {
-      lastNotice = t('原生引擎尚未加载', 'Native engine not loaded');
-      notifyListeners();
-      return;
+      _ffi = BabelFfi.tryLoad();
+      if (_ffi != null) {
+        _ffi!.init(dataDir);
+        logFilePath = _ffi!.getLogPath();
+        _loadHotwordPresets();
+        refreshMicrophones();
+        refreshSessions();
+      } else {
+        final err = BabelFfi.lastLoadError;
+        final base = t('原生引擎尚未加载', 'Native engine not loaded');
+        lastNotice = (err != null && err.isNotEmpty) ? '$base [$err]' : base;
+        notifyListeners();
+        return;
+      }
     }
 
     final active = activeProvider;

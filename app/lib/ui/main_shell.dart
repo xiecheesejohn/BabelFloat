@@ -1,4 +1,5 @@
 import 'dart:io';
+import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
 
@@ -36,6 +37,9 @@ class _MainShellState extends State<MainShell> with WidgetsBindingObserver {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
     WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (Platform.isAndroid) {
+        widget.controller.refreshAndroidWindowInsets();
+      }
       _maybeShowAndroidPermissionDialog();
     });
   }
@@ -43,8 +47,17 @@ class _MainShellState extends State<MainShell> with WidgetsBindingObserver {
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.resumed && Platform.isAndroid) {
+      widget.controller.refreshAndroidWindowInsets();
       widget.controller.refreshAndroidPermissions();
       widget.controller.syncAndroidDownloadState();
+    }
+  }
+
+  @override
+  void didChangeMetrics() {
+    super.didChangeMetrics();
+    if (Platform.isAndroid) {
+      widget.controller.refreshAndroidWindowInsets();
     }
   }
 
@@ -211,274 +224,355 @@ class _MainShellState extends State<MainShell> with WidgetsBindingObserver {
                 ? const Color(0xFFF59E0B)
                 : const Color(0xFF38BDF8));
         final isCompact = MediaQuery.sizeOf(context).width < 600;
+        final viewPadding = MediaQuery.viewPaddingOf(context);
+        final topInset = math.max(viewPadding.top, c.androidTopInsetDp);
+        final bottomInset =
+            math.max(viewPadding.bottom, c.androidBottomInsetDp);
+        final leftInset = math.max(viewPadding.left, c.androidLeftInsetDp);
+        final rightInset = math.max(viewPadding.right, c.androidRightInsetDp);
 
         return Scaffold(
           backgroundColor: const Color(0xFF0E1014),
-          appBar: AppBar(
-            backgroundColor: const Color(0xFF14171D),
-            elevation: 0,
-            titleSpacing: isCompact ? 10 : null,
-            title: Row(
-              children: [
-                Icon(
-                  Icons.subtitles_rounded,
-                  color: const Color(0xFF38BDF8),
-                  size: isCompact ? 20 : 24,
+          body: Column(
+            children: [
+              // Safe-area-aware top bar (explicitly clears Android 15/16 status bar & display cutout)
+              Container(
+                key: const Key('main_top_header'),
+                width: double.infinity,
+                color: const Color(0xFF14171D),
+                padding: EdgeInsets.fromLTRB(
+                  leftInset + (isCompact ? 12 : 16),
+                  topInset + (isCompact ? 8 : 10),
+                  rightInset + (isCompact ? 12 : 16),
+                  isCompact ? 8 : 10,
                 ),
-                SizedBox(width: isCompact ? 6 : 8),
-                Flexible(
-                  child: Text(
-                    'BabelFloat',
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: TextStyle(
-                      fontWeight: FontWeight.w700,
-                      letterSpacing: 0.2,
-                      fontSize: isCompact ? 17 : null,
-                    ),
-                  ),
-                ),
-                if (!isCompact) ...[
-                  const SizedBox(width: 10),
-                  Flexible(
-                    child: Container(
-                      padding: const EdgeInsets.symmetric(
-                          horizontal: 8, vertical: 3),
-                      decoration: BoxDecoration(
-                        color: activeColor.withValues(alpha: 0.16),
-                        borderRadius: BorderRadius.circular(10),
-                        border: Border.all(
-                            color: activeColor.withValues(alpha: 0.38)),
-                      ),
-                      child: Text(
-                        '${c.t('当前：', 'Active: ')}${active.badgeLabelFor(c.isEnglish)} · ${active.localizedName(c.isEnglish)}',
-                        overflow: TextOverflow.ellipsis,
-                        style: TextStyle(
-                          fontSize: 11.5,
-                          color: activeColor,
-                          fontWeight: FontWeight.w600,
-                        ),
-                      ),
-                    ),
-                  ),
-                ],
-              ],
-            ),
-            actions: [
-              // Instant 1-click ZH / EN interface language switcher
-              Tooltip(
-                message: c.t('切换界面语言 (中文 / English)', 'Switch UI Language (中文 / English)'),
-                child: InkWell(
-                  key: const Key('ui_language_toggle'),
-                  borderRadius: BorderRadius.circular(10),
-                  onTap: c.toggleAppLanguage,
-                  child: Container(
-                    padding: EdgeInsets.symmetric(
-                      horizontal: isCompact ? 6 : 8,
-                      vertical: 5,
-                    ),
-                    decoration: BoxDecoration(
-                      color: Colors.white.withValues(alpha: 0.08),
-                      borderRadius: BorderRadius.circular(10),
-                      border: Border.all(
-                          color: Colors.white.withValues(alpha: 0.14)),
-                    ),
-                    child: Row(
-                      mainAxisSize: MainAxisSize.min,
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Row(
+                      key: const Key('main_header_row'),
                       children: [
-                        const Icon(Icons.language_rounded,
-                            size: 14, color: Color(0xFF38BDF8)),
-                        const SizedBox(width: 4),
-                        Text(
-                          c.isEnglish ? 'EN' : '中文',
-                          style: const TextStyle(
-                            fontSize: 11.5,
-                            fontWeight: FontWeight.w600,
-                            color: Colors.white,
+                        Icon(
+                          Icons.subtitles_rounded,
+                          color: const Color(0xFF38BDF8),
+                          size: isCompact ? 20 : 24,
+                        ),
+                        SizedBox(width: isCompact ? 6 : 8),
+                        Expanded(
+                          child: Row(
+                            children: [
+                              Flexible(
+                                child: Text(
+                                  'BabelFloat',
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: TextStyle(
+                                    fontWeight: FontWeight.w700,
+                                    letterSpacing: 0.2,
+                                    fontSize: isCompact ? 17 : 20,
+                                  ),
+                                ),
+                              ),
+                              if (!isCompact) ...[
+                                const SizedBox(width: 10),
+                                Flexible(
+                                  child: Container(
+                                    padding: const EdgeInsets.symmetric(
+                                        horizontal: 8, vertical: 3),
+                                    decoration: BoxDecoration(
+                                      color:
+                                          activeColor.withValues(alpha: 0.16),
+                                      borderRadius: BorderRadius.circular(10),
+                                      border: Border.all(
+                                        color: activeColor.withValues(
+                                            alpha: 0.38),
+                                      ),
+                                    ),
+                                    child: Text(
+                                      '${c.t('当前：', 'Active: ')}${active.badgeLabelFor(c.isEnglish)} · ${active.localizedName(c.isEnglish)}',
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: TextStyle(
+                                        fontSize: 11.5,
+                                        color: activeColor,
+                                        fontWeight: FontWeight.w600,
+                                      ),
+                                    ),
+                                  ),
+                                ),
+                              ],
+                            ],
+                          ),
+                        ),
+                        const SizedBox(width: 6),
+                        Tooltip(
+                          message: c.t(
+                            '切换界面语言 (中文 / English)',
+                            'Switch UI Language (中文 / English)',
+                          ),
+                          child: InkWell(
+                            key: const Key('ui_language_toggle'),
+                            borderRadius: BorderRadius.circular(10),
+                            onTap: c.toggleAppLanguage,
+                            child: Container(
+                              padding: EdgeInsets.symmetric(
+                                horizontal: isCompact ? 7 : 9,
+                                vertical: 5,
+                              ),
+                              decoration: BoxDecoration(
+                                color: Colors.white.withValues(alpha: 0.08),
+                                borderRadius: BorderRadius.circular(10),
+                                border: Border.all(
+                                  color: Colors.white.withValues(alpha: 0.14),
+                                ),
+                              ),
+                              child: Row(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  const Icon(Icons.language_rounded,
+                                      size: 14, color: Color(0xFF38BDF8)),
+                                  const SizedBox(width: 4),
+                                  Text(
+                                    c.isEnglish ? 'EN' : '中文',
+                                    style: const TextStyle(
+                                      fontSize: 11.5,
+                                      fontWeight: FontWeight.w600,
+                                      color: Colors.white,
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                          ),
+                        ),
+                        const SizedBox(width: 2),
+                        if (!Platform.isAndroid)
+                          IconButton(
+                            tooltip: c.t('独立置顶悬浮窗模式', 'Floating Overlay Mode'),
+                            visualDensity: VisualDensity.compact,
+                            onPressed: c.toggleStandaloneOverlayMode,
+                            icon: const Icon(
+                                Icons.picture_in_picture_alt_rounded),
+                          )
+                        else
+                          IconButton(
+                            tooltip: c.androidOverlayRunning
+                                ? c.t('关闭全局悬浮窗', 'Close Global Overlay')
+                                : c.t('开启全局悬浮窗', 'Open Global Overlay'),
+                            visualDensity: VisualDensity.compact,
+                            onPressed: c.toggleAndroidFloatingOverlay,
+                            icon: Icon(
+                              Icons.picture_in_picture_alt_rounded,
+                              color: c.androidOverlayRunning
+                                  ? const Color(0xFF38BDF8)
+                                  : Colors.white70,
+                            ),
+                          ),
+                        const SizedBox(width: 2),
+                        FilledButton.icon(
+                          key: const Key('main_start_button'),
+                          style: FilledButton.styleFrom(
+                            backgroundColor: c.engineRunning
+                                ? const Color(0xFFEF4444)
+                                : const Color(0xFF22C55E),
+                            foregroundColor: Colors.white,
+                            padding: isCompact
+                                ? const EdgeInsets.symmetric(
+                                    horizontal: 10, vertical: 6)
+                                : null,
+                            visualDensity:
+                                isCompact ? VisualDensity.compact : null,
+                          ),
+                          onPressed: c.toggleStartStop,
+                          icon: Icon(
+                            c.engineRunning
+                                ? Icons.stop_rounded
+                                : Icons.play_arrow_rounded,
+                            size: isCompact ? 18 : 20,
+                          ),
+                          label: Text(
+                            isCompact
+                                ? (c.engineRunning
+                                    ? c.t('停止', 'Stop')
+                                    : c.t('开始', 'Start'))
+                                : (c.engineRunning
+                                    ? c.t('停止识别', 'Stop')
+                                    : c.t('开始实时字幕', 'Start Subtitles')),
                           ),
                         ),
                       ],
                     ),
-                  ),
-                ),
-              ),
-              const SizedBox(width: 2),
-              if (!Platform.isAndroid)
-                IconButton(
-                  tooltip: c.t('独立置顶悬浮窗模式', 'Floating Overlay Mode'),
-                  visualDensity: VisualDensity.compact,
-                  onPressed: c.toggleStandaloneOverlayMode,
-                  icon: const Icon(Icons.picture_in_picture_alt_rounded),
-                )
-              else
-                IconButton(
-                  tooltip: c.androidOverlayRunning
-                      ? c.t('关闭全局悬浮窗', 'Close Global Overlay')
-                      : c.t('开启全局悬浮窗', 'Open Global Overlay'),
-                  visualDensity: VisualDensity.compact,
-                  onPressed: c.toggleAndroidFloatingOverlay,
-                  icon: Icon(
-                    Icons.picture_in_picture_alt_rounded,
-                    color: c.androidOverlayRunning
-                        ? const Color(0xFF38BDF8)
-                        : Colors.white70,
-                  ),
-                ),
-              const SizedBox(width: 2),
-              FilledButton.icon(
-                style: FilledButton.styleFrom(
-                  backgroundColor: c.engineRunning
-                      ? const Color(0xFFEF4444)
-                      : const Color(0xFF22C55E),
-                  foregroundColor: Colors.white,
-                  padding: isCompact
-                      ? const EdgeInsets.symmetric(horizontal: 10, vertical: 6)
-                      : null,
-                  visualDensity: isCompact ? VisualDensity.compact : null,
-                ),
-                onPressed: c.toggleStartStop,
-                icon: Icon(
-                  c.engineRunning ? Icons.stop_rounded : Icons.play_arrow_rounded,
-                  size: isCompact ? 18 : 20,
-                ),
-                label: Text(
-                  isCompact
-                      ? (c.engineRunning
-                          ? c.t('停止', 'Stop')
-                          : c.t('开始', 'Start'))
-                      : (c.engineRunning
-                          ? c.t('停止识别', 'Stop')
-                          : c.t('开始实时字幕', 'Start Subtitles')),
-                ),
-              ),
-              SizedBox(width: isCompact ? 8 : 12),
-            ],
-          ),
-          body: Column(
-            children: [
-              if (isCompact)
-                Container(
-                  width: double.infinity,
-                  color: const Color(0xFF14171D),
-                  padding: const EdgeInsets.fromLTRB(12, 0, 12, 8),
-                  child: Row(
-                    children: [
-                      Expanded(
-                        child: Container(
-                          padding: const EdgeInsets.symmetric(
-                              horizontal: 8, vertical: 4),
-                          decoration: BoxDecoration(
-                            color: activeColor.withValues(alpha: 0.14),
-                            borderRadius: BorderRadius.circular(8),
-                            border: Border.all(
-                                color: activeColor.withValues(alpha: 0.34)),
-                          ),
-                          child: Text(
-                            '${c.t('当前：', 'Active: ')}${active.badgeLabelFor(c.isEnglish)} · ${active.localizedName(c.isEnglish)}',
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: TextStyle(
-                              fontSize: 11.5,
-                              color: activeColor,
-                              fontWeight: FontWeight.w600,
+                    if (isCompact) ...[
+                      const SizedBox(height: 8),
+                      Wrap(
+                        spacing: 8,
+                        runSpacing: 6,
+                        crossAxisAlignment: WrapCrossAlignment.center,
+                        children: [
+                          Container(
+                            padding: const EdgeInsets.symmetric(
+                                horizontal: 8, vertical: 4),
+                            decoration: BoxDecoration(
+                              color: activeColor.withValues(alpha: 0.14),
+                              borderRadius: BorderRadius.circular(8),
+                              border: Border.all(
+                                  color: activeColor.withValues(alpha: 0.34)),
+                            ),
+                            child: Text(
+                              '${c.t('当前：', 'Active: ')}${active.badgeLabelFor(c.isEnglish)} · ${active.localizedName(c.isEnglish)}',
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(
+                                fontSize: 11.5,
+                                color: activeColor,
+                                fontWeight: FontWeight.w600,
+                              ),
                             ),
                           ),
-                        ),
+                          if (Platform.isAndroid &&
+                              !c.androidPermissions.allCoreGranted)
+                            InkWell(
+                              borderRadius: BorderRadius.circular(8),
+                              onTap: () => setState(() => _tabIndex = 2),
+                              child: Container(
+                                padding: const EdgeInsets.symmetric(
+                                    horizontal: 8, vertical: 4),
+                                decoration: BoxDecoration(
+                                  color: Colors.amber.withValues(alpha: 0.18),
+                                  borderRadius: BorderRadius.circular(8),
+                                  border: Border.all(
+                                      color:
+                                          Colors.amber.withValues(alpha: 0.45)),
+                                ),
+                                child: Text(
+                                  c.t(
+                                    '缺 ${c.androidPermissions.missingCoreCount} 项权限 · 去检测',
+                                    '${c.androidPermissions.missingCoreCount} perm missing',
+                                  ),
+                                  style: const TextStyle(
+                                    fontSize: 11,
+                                    color: Colors.amber,
+                                    fontWeight: FontWeight.w600,
+                                  ),
+                                ),
+                              ),
+                            ),
+                        ],
                       ),
-                      if (Platform.isAndroid && !c.androidPermissions.allCoreGranted)
-                        Padding(
-                          padding: const EdgeInsets.only(left: 8),
-                          child: InkWell(
-                            borderRadius: BorderRadius.circular(8),
-                            onTap: () => setState(() => _tabIndex = 2),
-                            child: Container(
-                              padding: const EdgeInsets.symmetric(
-                                  horizontal: 8, vertical: 4),
-                              decoration: BoxDecoration(
-                                color: Colors.amber.withValues(alpha: 0.18),
-                                borderRadius: BorderRadius.circular(8),
-                                border: Border.all(
-                                    color: Colors.amber.withValues(alpha: 0.45)),
-                              ),
-                              child: Text(
-                                c.t(
-                                  '缺 ${c.androidPermissions.missingCoreCount} 项权限 · 去检测',
-                                  '${c.androidPermissions.missingCoreCount} perm missing',
-                                ),
-                                style: const TextStyle(
-                                  fontSize: 11,
-                                  color: Colors.amber,
-                                  fontWeight: FontWeight.w600,
-                                ),
-                              ),
-                            ),
-                          ),
-                        ),
                     ],
-                  ),
+                  ],
                 ),
+              ),
               if (c.lastNotice != null)
                 Container(
                   width: double.infinity,
                   color: const Color(0xFF1E293B),
-                  padding:
-                      const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+                  padding: EdgeInsets.fromLTRB(
+                    leftInset + 14,
+                    8,
+                    rightInset + 10,
+                    8,
+                  ),
                   child: Row(
+                    crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
                       Expanded(
-                        child: Text(
+                        child: ConstrainedBox(
+                          constraints: const BoxConstraints(maxHeight: 92),
+                          child: SingleChildScrollView(
+                            child: SelectableText(
+                              c.lastNotice!,
+                              style: const TextStyle(
+                                color: Color(0xFF7DD3FC),
+                                fontSize: 12,
+                                height: 1.35,
+                              ),
+                            ),
+                          ),
+                        ),
+                      ),
+                      const SizedBox(width: 6),
+                      InkWell(
+                        borderRadius: BorderRadius.circular(6),
+                        onTap: () => c.copyText(
                           c.lastNotice!,
-                          style: const TextStyle(
-                              color: Color(0xFF7DD3FC), fontSize: 12),
+                          notice: c.t('已复制提示信息', 'Copied notice'),
+                        ),
+                        child: const Padding(
+                          padding: EdgeInsets.all(4),
+                          child: Icon(Icons.copy_rounded,
+                              size: 14, color: Colors.white54),
                         ),
                       ),
                       InkWell(
+                        borderRadius: BorderRadius.circular(6),
                         onTap: () {
                           c.lastNotice = null;
                           setState(() {});
                         },
-                        child: const Icon(Icons.close,
-                            size: 15, color: Colors.white54),
+                        child: const Padding(
+                          padding: EdgeInsets.all(4),
+                          child: Icon(Icons.close,
+                              size: 15, color: Colors.white54),
+                        ),
                       ),
                     ],
                   ),
                 ),
               Expanded(
-                child: IndexedStack(
-                  index: _tabIndex,
-                  children: [
-                    _buildLiveTab(context, c),
-                    _buildHistoryTab(context, c),
-                    _buildSettingsTab(context, c),
-                  ],
+                child: Padding(
+                  padding: EdgeInsets.only(left: leftInset, right: rightInset),
+                  child: IndexedStack(
+                    index: _tabIndex,
+                    children: [
+                      _buildLiveTab(context, c),
+                      _buildHistoryTab(context, c),
+                      _buildSettingsTab(context, c),
+                    ],
+                  ),
                 ),
               ),
             ],
           ),
-          bottomNavigationBar: NavigationBar(
-            backgroundColor: const Color(0xFF14171D),
-            selectedIndex: _tabIndex,
-            onDestinationSelected: (i) {
-              setState(() => _tabIndex = i);
-              if (i == 1) c.refreshSessions();
-            },
-            destinations: [
-              NavigationDestination(
-                icon: const Icon(Icons.closed_caption_outlined),
-                selectedIcon: const Icon(Icons.closed_caption_rounded),
-                label: c.t('实时字幕', 'Live'),
+          bottomNavigationBar: ColoredBox(
+            color: const Color(0xFF14171D),
+            child: Padding(
+              padding: EdgeInsets.only(
+                left: leftInset,
+                right: rightInset,
+                bottom: bottomInset,
               ),
-              NavigationDestination(
-                icon: const Icon(Icons.history_rounded),
-                selectedIcon: const Icon(Icons.history_edu_rounded),
-                label: c.t('历史与导出', 'History'),
+              child: MediaQuery.removePadding(
+                context: context,
+                removeBottom: true,
+                child: NavigationBar(
+                  backgroundColor: const Color(0xFF14171D),
+                  selectedIndex: _tabIndex,
+                  onDestinationSelected: (i) {
+                    setState(() => _tabIndex = i);
+                    if (i == 1) c.refreshSessions();
+                  },
+                  destinations: [
+                    NavigationDestination(
+                      icon: const Icon(Icons.closed_caption_outlined),
+                      selectedIcon: const Icon(Icons.closed_caption_rounded),
+                      label: c.t('实时字幕', 'Live'),
+                    ),
+                    NavigationDestination(
+                      icon: const Icon(Icons.history_rounded),
+                      selectedIcon: const Icon(Icons.history_edu_rounded),
+                      label: c.t('历史与导出', 'History'),
+                    ),
+                    NavigationDestination(
+                      icon: const Icon(Icons.tune_outlined),
+                      selectedIcon: const Icon(Icons.tune_rounded),
+                      label: c.t('模型与设置', 'Settings'),
+                    ),
+                  ],
+                ),
               ),
-              NavigationDestination(
-                icon: const Icon(Icons.tune_outlined),
-                selectedIcon: const Icon(Icons.tune_rounded),
-                label: c.t('模型与设置', 'Settings'),
-              ),
-            ],
+            ),
           ),
         );
       },
@@ -490,8 +584,25 @@ class _MainShellState extends State<MainShell> with WidgetsBindingObserver {
   // ===========================================================================
 
   Widget _buildLiveTab(BuildContext context, BabelAppController c) {
-    final isCompact = MediaQuery.sizeOf(context).width < 600;
+    final width = MediaQuery.sizeOf(context).width;
+    final isCompact = width < 600;
+    final isNarrowMode = width < 430;
+    final sourceItems = [
+      DropdownMenuItem(value: 'auto', child: Text(c.t('自动识别', 'Auto Detect'))),
+      DropdownMenuItem(value: 'en', child: Text(c.t('英语 (EN)', 'English (EN)'))),
+      DropdownMenuItem(value: 'ja', child: Text(c.t('日语 (JA)', 'Japanese (JA)'))),
+      DropdownMenuItem(value: 'ko', child: Text(c.t('韩语 (KO)', 'Korean (KO)'))),
+      DropdownMenuItem(value: 'ru', child: Text(c.t('俄语 (RU)', 'Russian (RU)'))),
+      DropdownMenuItem(value: 'zh', child: Text(c.t('中文 (ZH)', 'Chinese (ZH)'))),
+    ];
+    const targetItems = [
+      DropdownMenuItem(value: 'zh', child: Text('简体中文')),
+      DropdownMenuItem(value: 'en', child: Text('English')),
+      DropdownMenuItem(value: 'ja', child: Text('日本語')),
+      DropdownMenuItem(value: 'ko', child: Text('한국어')),
+    ];
     return ListView(
+      key: const Key('live_list_view'),
       padding: EdgeInsets.fromLTRB(
         isCompact ? 12 : 18,
         isCompact ? 12 : 18,
@@ -548,81 +659,117 @@ class _MainShellState extends State<MainShell> with WidgetsBindingObserver {
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               // Source & Target language selectors
-              Wrap(
-                spacing: 12,
-                runSpacing: 10,
-                crossAxisAlignment: WrapCrossAlignment.center,
-                children: [
-                  Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      Text(c.t('源语言：', 'Source: '),
-                          style: const TextStyle(
-                              color: Colors.white70, fontSize: 13)),
-                      DropdownButton<String>(
-                        value: c.sourceLang,
-                        dropdownColor: const Color(0xFF1B202A),
-                        items: [
-                          DropdownMenuItem(
-                              value: 'auto',
-                              child: Text(c.t('自动识别', 'Auto Detect'))),
-                          DropdownMenuItem(
-                              value: 'en',
-                              child: Text(c.t('英语 (EN)', 'English (EN)'))),
-                          DropdownMenuItem(
-                              value: 'ja',
-                              child: Text(c.t('日语 (JA)', 'Japanese (JA)'))),
-                          DropdownMenuItem(
-                              value: 'ko',
-                              child: Text(c.t('韩语 (KO)', 'Korean (KO)'))),
-                          DropdownMenuItem(
-                              value: 'ru',
-                              child: Text(c.t('俄语 (RU)', 'Russian (RU)'))),
-                          DropdownMenuItem(
-                              value: 'zh',
-                              child: Text(c.t('中文 (ZH)', 'Chinese (ZH)'))),
+              if (isCompact)
+                Row(
+                  children: [
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            c.t('源语言', 'Source'),
+                            style: const TextStyle(
+                                color: Colors.white60, fontSize: 12),
+                          ),
+                          DropdownButton<String>(
+                            isExpanded: true,
+                            value: c.sourceLang,
+                            dropdownColor: const Color(0xFF1B202A),
+                            items: sourceItems,
+                            onChanged: (v) {
+                              if (v != null) c.setSourceLang(v);
+                            },
+                          ),
                         ],
-                        onChanged: (v) {
-                          if (v != null) c.setSourceLang(v);
-                        },
                       ),
-                    ],
-                  ),
-                  Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      Text(c.t('目标译文：', 'Target: '),
-                          style: const TextStyle(
-                              color: Colors.white70, fontSize: 13)),
-                      DropdownButton<String>(
-                        value: c.targetLang,
-                        dropdownColor: const Color(0xFF1B202A),
-                        items: const [
-                          DropdownMenuItem(value: 'zh', child: Text('简体中文')),
-                          DropdownMenuItem(value: 'en', child: Text('English')),
-                          DropdownMenuItem(value: 'ja', child: Text('日本語')),
-                          DropdownMenuItem(value: 'ko', child: Text('한국어')),
+                    ),
+                    const SizedBox(width: 14),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            c.t('目标译文', 'Target'),
+                            style: const TextStyle(
+                                color: Colors.white60, fontSize: 12),
+                          ),
+                          DropdownButton<String>(
+                            isExpanded: true,
+                            value: c.targetLang,
+                            dropdownColor: const Color(0xFF1B202A),
+                            items: targetItems,
+                            onChanged: (v) {
+                              if (v != null) c.setTargetLang(v);
+                            },
+                          ),
                         ],
-                        onChanged: (v) {
-                          if (v != null) c.setTargetLang(v);
-                        },
                       ),
-                    ],
-                  ),
-                ],
-              ),
+                    ),
+                  ],
+                )
+              else
+                Wrap(
+                  spacing: 16,
+                  runSpacing: 10,
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  children: [
+                    Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Text(c.t('源语言：', 'Source: '),
+                            style: const TextStyle(
+                                color: Colors.white70, fontSize: 13)),
+                        DropdownButton<String>(
+                          value: c.sourceLang,
+                          dropdownColor: const Color(0xFF1B202A),
+                          items: sourceItems,
+                          onChanged: (v) {
+                            if (v != null) c.setSourceLang(v);
+                          },
+                        ),
+                      ],
+                    ),
+                    Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Text(c.t('目标译文：', 'Target: '),
+                            style: const TextStyle(
+                                color: Colors.white70, fontSize: 13)),
+                        DropdownButton<String>(
+                          value: c.targetLang,
+                          dropdownColor: const Color(0xFF1B202A),
+                          items: targetItems,
+                          onChanged: (v) {
+                            if (v != null) c.setTargetLang(v);
+                          },
+                        ),
+                      ],
+                    ),
+                  ],
+                ),
               const SizedBox(height: 12),
 
               SizedBox(
                 width: double.infinity,
                 child: SegmentedButton<AudioCaptureMode>(
                   showSelectedIcon: !isCompact,
+                  style: SegmentedButton.styleFrom(
+                    padding: EdgeInsets.symmetric(
+                      horizontal: isCompact ? 6 : 12,
+                      vertical: isCompact ? 8 : 10,
+                    ),
+                    visualDensity: isCompact
+                        ? VisualDensity.compact
+                        : VisualDensity.standard,
+                  ),
                   segments: AudioCaptureMode.values
                       .map(
                         (m) => ButtonSegment<AudioCaptureMode>(
                           value: m,
                           label: Text(
-                            m.label(c.isEnglish),
+                            isNarrowMode
+                                ? _compactCaptureModeLabel(m, c.isEnglish)
+                                : m.label(c.isEnglish),
                             maxLines: 1,
                             overflow: TextOverflow.ellipsis,
                             style: TextStyle(fontSize: isCompact ? 12 : 13),
@@ -737,6 +884,17 @@ class _MainShellState extends State<MainShell> with WidgetsBindingObserver {
     );
   }
 
+  String _compactCaptureModeLabel(AudioCaptureMode mode, bool isEn) {
+    switch (mode) {
+      case AudioCaptureMode.systemOnly:
+        return isEn ? 'System' : '仅系统';
+      case AudioCaptureMode.microphoneOnly:
+        return isEn ? 'Mic' : '仅麦';
+      case AudioCaptureMode.systemAndMicrophone:
+        return isEn ? 'Sys+Mic' : '系统+麦';
+    }
+  }
+
   String _systemAudioLabel(BabelAppController c) {
     final prefix = c.t('系统声音', 'System Audio');
     if (Platform.isWindows) return '$prefix (WASAPI Loopback)';
@@ -752,6 +910,7 @@ class _MainShellState extends State<MainShell> with WidgetsBindingObserver {
   Widget _buildHistoryTab(BuildContext context, BabelAppController c) {
     final isCompact = MediaQuery.sizeOf(context).width < 600;
     return ListView(
+      key: const Key('history_list_view'),
       padding: EdgeInsets.fromLTRB(
         isCompact ? 12 : 18,
         isCompact ? 12 : 18,
@@ -775,61 +934,99 @@ class _MainShellState extends State<MainShell> with WidgetsBindingObserver {
                 onChanged: c.setHistorySearch,
               ),
               const SizedBox(height: 12),
-              Wrap(
-                spacing: 10,
-                runSpacing: 10,
-                crossAxisAlignment: WrapCrossAlignment.center,
-                children: [
-                  ConstrainedBox(
-                    constraints: BoxConstraints(
-                      maxWidth: isCompact ? 280 : 220,
+              if (isCompact) ...[
+                DropdownButton<ExportSubtitleFormat>(
+                  isExpanded: true,
+                  value: _exportFormat,
+                  dropdownColor: const Color(0xFF1B202A),
+                  items: ExportSubtitleFormat.values
+                      .map((f) => DropdownMenuItem(
+                          value: f,
+                          child: Text(
+                            f.localizedLabel(c.isEnglish),
+                            overflow: TextOverflow.ellipsis,
+                          )))
+                      .toList(),
+                  onChanged: (v) {
+                    if (v != null) setState(() => _exportFormat = v);
+                  },
+                ),
+                const SizedBox(height: 6),
+                DropdownButton<ExportSubtitleTrack>(
+                  isExpanded: true,
+                  value: _exportTrack,
+                  dropdownColor: const Color(0xFF1B202A),
+                  items: ExportSubtitleTrack.values
+                      .map((t) => DropdownMenuItem(
+                          value: t,
+                          child: Text(
+                            t.localizedLabel(c.isEnglish),
+                            overflow: TextOverflow.ellipsis,
+                          )))
+                      .toList(),
+                  onChanged: (v) {
+                    if (v != null) setState(() => _exportTrack = v);
+                  },
+                ),
+                const SizedBox(height: 8),
+                FilterChip(
+                  label: Text(c.t('带音源标记 ([系统]/[我])',
+                      'Include source tag ([Sys]/[Me])')),
+                  selected: _includeSourceTag,
+                  onSelected: (v) => setState(() => _includeSourceTag = v),
+                ),
+              ] else
+                Wrap(
+                  spacing: 10,
+                  runSpacing: 10,
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  children: [
+                    ConstrainedBox(
+                      constraints: const BoxConstraints(maxWidth: 220),
+                      child: DropdownButton<ExportSubtitleFormat>(
+                        isExpanded: true,
+                        value: _exportFormat,
+                        dropdownColor: const Color(0xFF1B202A),
+                        items: ExportSubtitleFormat.values
+                            .map((f) => DropdownMenuItem(
+                                value: f,
+                                child: Text(
+                                  f.localizedLabel(c.isEnglish),
+                                  overflow: TextOverflow.ellipsis,
+                                )))
+                            .toList(),
+                        onChanged: (v) {
+                          if (v != null) setState(() => _exportFormat = v);
+                        },
+                      ),
                     ),
-                    child: DropdownButton<ExportSubtitleFormat>(
-                      isExpanded: true,
-                      value: _exportFormat,
-                      dropdownColor: const Color(0xFF1B202A),
-                      items: ExportSubtitleFormat.values
-                          .map((f) => DropdownMenuItem(
-                              value: f,
-                              child: Text(
-                                f.localizedLabel(c.isEnglish),
-                                overflow: TextOverflow.ellipsis,
-                              )))
-                          .toList(),
-                      onChanged: (v) {
-                        if (v != null) setState(() => _exportFormat = v);
-                      },
+                    ConstrainedBox(
+                      constraints: const BoxConstraints(maxWidth: 320),
+                      child: DropdownButton<ExportSubtitleTrack>(
+                        isExpanded: true,
+                        value: _exportTrack,
+                        dropdownColor: const Color(0xFF1B202A),
+                        items: ExportSubtitleTrack.values
+                            .map((t) => DropdownMenuItem(
+                                value: t,
+                                child: Text(
+                                  t.localizedLabel(c.isEnglish),
+                                  overflow: TextOverflow.ellipsis,
+                                )))
+                            .toList(),
+                        onChanged: (v) {
+                          if (v != null) setState(() => _exportTrack = v);
+                        },
+                      ),
                     ),
-                  ),
-                  ConstrainedBox(
-                    constraints: BoxConstraints(
-                      maxWidth: isCompact ? 280 : 320,
+                    FilterChip(
+                      label: Text(c.t('带音源标记 ([系统]/[我])',
+                          'Include source tag ([Sys]/[Me])')),
+                      selected: _includeSourceTag,
+                      onSelected: (v) => setState(() => _includeSourceTag = v),
                     ),
-                    child: DropdownButton<ExportSubtitleTrack>(
-                      isExpanded: true,
-                      value: _exportTrack,
-                      dropdownColor: const Color(0xFF1B202A),
-                      items: ExportSubtitleTrack.values
-                          .map((t) => DropdownMenuItem(
-                              value: t,
-                              child: Text(
-                                t.localizedLabel(c.isEnglish),
-                                overflow: TextOverflow.ellipsis,
-                              )))
-                          .toList(),
-                      onChanged: (v) {
-                        if (v != null) setState(() => _exportTrack = v);
-                      },
-                    ),
-                  ),
-                  FilterChip(
-                    label: Text(c.t('带音源标记 ([系统]/[我])',
-                        'Include source tag ([Sys]/[Me])')),
-                    selected: _includeSourceTag,
-                    onSelected: (v) => setState(() => _includeSourceTag = v),
-                  ),
-                ],
-              ),
+                  ],
+                ),
             ],
           ),
         ),
@@ -1076,6 +1273,7 @@ class _MainShellState extends State<MainShell> with WidgetsBindingObserver {
     final cachedBytes = c.partialDownloadBytes;
 
     return ListView(
+      key: const Key('settings_list_view'),
       padding: EdgeInsets.fromLTRB(
         isCompact ? 12 : 18,
         isCompact ? 12 : 18,
@@ -1170,29 +1368,26 @@ class _MainShellState extends State<MainShell> with WidgetsBindingObserver {
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    Wrap(
-                      spacing: 8,
-                      runSpacing: 8,
-                      alignment: WrapAlignment.spaceBetween,
-                      crossAxisAlignment: WrapCrossAlignment.center,
-                      children: [
-                        Text(
-                          '${editing.localizedName(c.isEnglish)} · ${editing.badgeLabelFor(c.isEnglish)}',
-                          style: const TextStyle(
-                              fontWeight: FontWeight.w600, fontSize: 14),
-                        ),
-                        Row(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            if (!editing.isBuiltIn)
-                              IconButton(
-                                tooltip: c.t('删除此自定义配置', 'Delete custom provider'),
-                                onPressed: () =>
-                                    c.deleteCustomProvider(editing.id),
-                                icon: const Icon(Icons.delete_outline_rounded,
-                                    size: 18, color: Colors.redAccent),
-                              ),
-                            FilledButton.icon(
+                    if (isCompact) ...[
+                      Text(
+                        '${editing.localizedName(c.isEnglish)} · ${editing.badgeLabelFor(c.isEnglish)}',
+                        style: const TextStyle(
+                            fontWeight: FontWeight.w600, fontSize: 14),
+                      ),
+                      const SizedBox(height: 8),
+                      Row(
+                        children: [
+                          if (!editing.isBuiltIn)
+                            IconButton(
+                              tooltip:
+                                  c.t('删除此自定义配置', 'Delete custom provider'),
+                              onPressed: () =>
+                                  c.deleteCustomProvider(editing.id),
+                              icon: const Icon(Icons.delete_outline_rounded,
+                                  size: 18, color: Colors.redAccent),
+                            ),
+                          Expanded(
+                            child: FilledButton.icon(
                               style: FilledButton.styleFrom(
                                 backgroundColor: isCurrentlyActive
                                     ? const Color(0xFF22C55E)
@@ -1208,10 +1403,53 @@ class _MainShellState extends State<MainShell> with WidgetsBindingObserver {
                                   ? c.t('当前已启用', 'Active Now')
                                   : c.t('设为当前使用', 'Activate')),
                             ),
-                          ],
-                        ),
-                      ],
-                    ),
+                          ),
+                        ],
+                      ),
+                    ] else
+                      Wrap(
+                        spacing: 8,
+                        runSpacing: 8,
+                        alignment: WrapAlignment.spaceBetween,
+                        crossAxisAlignment: WrapCrossAlignment.center,
+                        children: [
+                          Text(
+                            '${editing.localizedName(c.isEnglish)} · ${editing.badgeLabelFor(c.isEnglish)}',
+                            style: const TextStyle(
+                                fontWeight: FontWeight.w600, fontSize: 14),
+                          ),
+                          Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              if (!editing.isBuiltIn)
+                                IconButton(
+                                  tooltip: c.t(
+                                      '删除此自定义配置', 'Delete custom provider'),
+                                  onPressed: () =>
+                                      c.deleteCustomProvider(editing.id),
+                                  icon: const Icon(Icons.delete_outline_rounded,
+                                      size: 18, color: Colors.redAccent),
+                                ),
+                              FilledButton.icon(
+                                style: FilledButton.styleFrom(
+                                  backgroundColor: isCurrentlyActive
+                                      ? const Color(0xFF22C55E)
+                                      : const Color(0xFF2563EB),
+                                ),
+                                onPressed: isCurrentlyActive
+                                    ? null
+                                    : () => c.activateProvider(editing.id),
+                                icon: Icon(isCurrentlyActive
+                                    ? Icons.check_rounded
+                                    : Icons.bolt_rounded),
+                                label: Text(isCurrentlyActive
+                                    ? c.t('当前已启用', 'Active Now')
+                                    : c.t('设为当前使用', 'Activate')),
+                              ),
+                            ],
+                          ),
+                        ],
+                      ),
                     const SizedBox(height: 12),
                     if (editing.isLocalEngine)
                       Text(
@@ -1446,11 +1684,10 @@ class _MainShellState extends State<MainShell> with WidgetsBindingObserver {
                           fontSize: 12, color: Color(0xFF7DD3FC)),
                     ),
                   ),
-                Wrap(
-                  spacing: 10,
-                  runSpacing: 8,
-                  children: [
-                    FilledButton.icon(
+                if (isCompact) ...[
+                  SizedBox(
+                    width: double.infinity,
+                    child: FilledButton.icon(
                       onPressed: () =>
                           c.downloadLocalModels(includeMtModel: false),
                       icon: const Icon(Icons.download_rounded, size: 16),
@@ -1458,24 +1695,61 @@ class _MainShellState extends State<MainShell> with WidgetsBindingObserver {
                         cachedBytes > 0
                             ? c.t('继续下载本地识别 (~230MB)',
                                 'Resume Local ASR (~230 MB)')
-                            : c.t('仅下载本地识别模型 (~230MB，配云端翻译)',
-                                'Download Local ASR Only (~230 MB, Cloud MT)'),
+                            : c.t('仅下载本地识别 (~230MB · 配云端翻译)',
+                                'Local ASR Only (~230 MB, Cloud MT)'),
+                        softWrap: true,
                       ),
                     ),
-                    OutlinedButton.icon(
+                  ),
+                  const SizedBox(height: 8),
+                  SizedBox(
+                    width: double.infinity,
+                    child: OutlinedButton.icon(
                       onPressed: () =>
                           c.downloadLocalModels(includeMtModel: true),
                       icon: const Icon(Icons.cloud_download_rounded, size: 16),
                       label: Text(
                         cachedBytes > 0
                             ? c.t('继续下载全套离线模型 (~1.3GB)',
-                                'Resume Full Offline Models (~1.3 GB)')
+                                'Resume Full Offline (~1.3 GB)')
                             : c.t('下载全套离线识别+翻译 (~1.3GB)',
-                                'Download Full Offline ASR + MT (~1.3 GB)'),
+                                'Full Offline ASR + MT (~1.3 GB)'),
+                        softWrap: true,
                       ),
                     ),
-                  ],
-                ),
+                  ),
+                ] else
+                  Wrap(
+                    spacing: 10,
+                    runSpacing: 8,
+                    children: [
+                      FilledButton.icon(
+                        onPressed: () =>
+                            c.downloadLocalModels(includeMtModel: false),
+                        icon: const Icon(Icons.download_rounded, size: 16),
+                        label: Text(
+                          cachedBytes > 0
+                              ? c.t('继续下载本地识别 (~230MB)',
+                                  'Resume Local ASR (~230 MB)')
+                              : c.t('仅下载本地识别模型 (~230MB，配云端翻译)',
+                                  'Download Local ASR Only (~230 MB, Cloud MT)'),
+                        ),
+                      ),
+                      OutlinedButton.icon(
+                        onPressed: () =>
+                            c.downloadLocalModels(includeMtModel: true),
+                        icon:
+                            const Icon(Icons.cloud_download_rounded, size: 16),
+                        label: Text(
+                          cachedBytes > 0
+                              ? c.t('继续下载全套离线模型 (~1.3GB)',
+                                  'Resume Full Offline Models (~1.3 GB)')
+                              : c.t('下载全套离线识别+翻译 (~1.3GB)',
+                                  'Download Full Offline ASR + MT (~1.3 GB)'),
+                        ),
+                      ),
+                    ],
+                  ),
               ],
               const SizedBox(height: 8),
               Text(
@@ -1582,22 +1856,16 @@ class _MainShellState extends State<MainShell> with WidgetsBindingObserver {
         // 5. Diagnostic Logging Card
         _SectionCard(
           title: c.t('运行诊断日志（延迟排查）', 'Diagnostic Log (Latency Profiling)'),
-          child: Wrap(
-            spacing: 10,
-            runSpacing: 8,
-            alignment: WrapAlignment.spaceBetween,
-            crossAxisAlignment: WrapCrossAlignment.center,
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              ConstrainedBox(
-                constraints: BoxConstraints(
-                  maxWidth: isCompact ? 320 : 500,
-                ),
-                child: Text(
-                  c.logFilePath ?? '${c.dataDir}/logs/babelfloat.log',
-                  style: const TextStyle(fontSize: 11.5, color: Colors.white54),
-                  overflow: TextOverflow.ellipsis,
-                ),
+              Text(
+                c.logFilePath ?? '${c.dataDir}/logs/babelfloat.log',
+                style: const TextStyle(fontSize: 11.5, color: Colors.white54),
+                maxLines: 2,
+                overflow: TextOverflow.ellipsis,
               ),
+              const SizedBox(height: 10),
               OutlinedButton.icon(
                 onPressed: () async {
                   final tail = await c.readDiagnosticLogTail();
@@ -1693,25 +1961,42 @@ class _MainShellState extends State<MainShell> with WidgetsBindingObserver {
             isEn: c.isEnglish,
             onAction: () => c.requestAndroidSinglePermission('battery'),
           ),
-          ListTile(
-            contentPadding: EdgeInsets.zero,
-            dense: true,
-            leading: const Icon(Icons.speaker_phone_rounded,
-                color: Color(0xFF38BDF8)),
-            title: Text(
-              c.t('系统内录音频 (MediaProjection)', 'System Audio (MediaProjection)'),
-              style: const TextStyle(fontSize: 13),
-            ),
-            subtitle: Text(
-              c.t(
-                'Android 安全机制要求每次开启「系统内录」时由系统弹窗确认授权',
-                'Android requires system prompt confirmation each time System Audio capture starts',
-              ),
-              style: const TextStyle(fontSize: 11, color: Colors.white54),
-            ),
-            trailing: Text(
-              c.t('运行时授权', 'On Start'),
-              style: const TextStyle(fontSize: 11.5, color: Color(0xFF38BDF8)),
+          Padding(
+            padding: const EdgeInsets.symmetric(vertical: 8),
+            child: Row(
+              crossAxisAlignment: CrossAxisAlignment.center,
+              children: [
+                const Icon(Icons.speaker_phone_rounded,
+                    size: 20, color: Color(0xFF38BDF8)),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        c.t('系统内录音频 (MediaProjection)',
+                            'System Audio (MediaProjection)'),
+                        style: const TextStyle(fontSize: 13),
+                      ),
+                      const SizedBox(height: 2),
+                      Text(
+                        c.t(
+                          'Android 安全机制要求每次开启「系统内录」时由系统弹窗确认授权',
+                          'Android requires system prompt confirmation each time System Audio capture starts',
+                        ),
+                        style: const TextStyle(
+                            fontSize: 11, color: Colors.white54),
+                      ),
+                    ],
+                  ),
+                ),
+                const SizedBox(width: 10),
+                Text(
+                  c.t('运行时授权', 'On Start'),
+                  style:
+                      const TextStyle(fontSize: 11.5, color: Color(0xFF38BDF8)),
+                ),
+              ],
             ),
           ),
           const SizedBox(height: 10),
@@ -1968,18 +2253,38 @@ class _PermissionRow extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return ListTile(
-      contentPadding: EdgeInsets.zero,
-      dense: true,
-      leading: Icon(
-        icon,
-        color: granted ? const Color(0xFF22C55E) : Colors.amber,
+    return Container(
+      padding: const EdgeInsets.symmetric(vertical: 8),
+      decoration: BoxDecoration(
+        border: Border(
+          bottom: BorderSide(color: Colors.white.withValues(alpha: 0.06)),
+        ),
       ),
-      title: Text(title, style: const TextStyle(fontSize: 13)),
-      subtitle: Text(subtitle,
-          style: const TextStyle(fontSize: 11, color: Colors.white54)),
-      trailing: granted
-          ? Text(
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.center,
+        children: [
+          Icon(
+            icon,
+            size: 20,
+            color: granted ? const Color(0xFF22C55E) : Colors.amber,
+          ),
+          const SizedBox(width: 12),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(title, style: const TextStyle(fontSize: 13)),
+                const SizedBox(height: 2),
+                Text(
+                  subtitle,
+                  style: const TextStyle(fontSize: 11, color: Colors.white54),
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(width: 8),
+          if (granted)
+            Text(
               isEn ? 'Granted' : '已授权',
               style: const TextStyle(
                 fontSize: 12,
@@ -1987,10 +2292,18 @@ class _PermissionRow extends StatelessWidget {
                 fontWeight: FontWeight.w600,
               ),
             )
-          : TextButton(
+          else
+            TextButton(
+              style: TextButton.styleFrom(
+                visualDensity: VisualDensity.compact,
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+              ),
               onPressed: onAction,
               child: Text(isEn ? 'Grant' : '去授权'),
             ),
+        ],
+      ),
     );
   }
 }
@@ -2047,22 +2360,45 @@ class _ModelStatusRow extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return ListTile(
-      contentPadding: EdgeInsets.zero,
-      dense: true,
-      leading: Icon(
-        ready ? Icons.check_circle_rounded : Icons.downloading_rounded,
-        color: ready ? const Color(0xFF22C55E) : Colors.amber,
-      ),
-      title: Text(name, style: const TextStyle(fontSize: 13)),
-      subtitle:
-          Text(detail, style: const TextStyle(fontSize: 11, color: Colors.white54)),
-      trailing: Text(
-        ready ? (isEn ? 'Ready' : '已就绪') : (isEn ? 'Missing' : '未下载'),
-        style: TextStyle(
-          fontSize: 12,
-          color: ready ? const Color(0xFF22C55E) : Colors.amber,
+    return Container(
+      padding: const EdgeInsets.symmetric(vertical: 8),
+      decoration: BoxDecoration(
+        border: Border(
+          bottom: BorderSide(color: Colors.white.withValues(alpha: 0.06)),
         ),
+      ),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.center,
+        children: [
+          Icon(
+            ready ? Icons.check_circle_rounded : Icons.downloading_rounded,
+            size: 20,
+            color: ready ? const Color(0xFF22C55E) : Colors.amber,
+          ),
+          const SizedBox(width: 12),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(name, style: const TextStyle(fontSize: 13)),
+                const SizedBox(height: 2),
+                Text(
+                  detail,
+                  style: const TextStyle(fontSize: 11, color: Colors.white54),
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(width: 10),
+          Text(
+            ready ? (isEn ? 'Ready' : '已就绪') : (isEn ? 'Missing' : '未下载'),
+            style: TextStyle(
+              fontSize: 12,
+              fontWeight: FontWeight.w600,
+              color: ready ? const Color(0xFF22C55E) : Colors.amber,
+            ),
+          ),
+        ],
       ),
     );
   }

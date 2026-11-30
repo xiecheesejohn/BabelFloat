@@ -48,18 +48,40 @@ void main() {
     expect(find.text('实时字幕'), findsOneWidget);
   });
 
-  testWidgets('Phone viewports (360x780 & 390x844) render all tabs with zero overflow',
+  testWidgets(
+      'Phone viewports (360x780 & OnePlus 15 412x915) clear status bar/cutout and have zero overflow',
       (tester) async {
     addTearDown(() {
       tester.view.resetPhysicalSize();
       tester.view.resetDevicePixelRatio();
     });
 
-    for (final size in const [Size(360, 780), Size(390, 844)]) {
-      tester.view.physicalSize = size;
+    final cases = <({Size size, EdgeInsets viewPadding, double nativeTop, double nativeBottom})>[
+      (
+        size: const Size(360, 780),
+        viewPadding: const EdgeInsets.only(top: 44, bottom: 24),
+        nativeTop: 0,
+        nativeBottom: 0,
+      ),
+      (
+        size: const Size(412, 915),
+        // Simulate OEM Android 16 reporting 0 Flutter viewPadding while native inset bridge supplies 48dp
+        viewPadding: EdgeInsets.zero,
+        nativeTop: 48,
+        nativeBottom: 24,
+      ),
+    ];
+
+    for (final tc in cases) {
+      tester.view.physicalSize = tc.size;
       tester.view.devicePixelRatio = 1.0;
 
       final controller = BabelAppController();
+      controller.androidTopInsetDp = tc.nativeTop;
+      controller.androidBottomInsetDp = tc.nativeBottom;
+      controller.lastNotice =
+          '未加载到 libbabel_bridge 动态库 [libbabel_bridge.so: dlopen failed: program alignment (4096) cannot be smaller than system page size (16384) '
+          '— long diagnostic message repeated to verify bounded scrollable notice banner on narrow Android viewports]';
       controller.overlayExpanded = true;
       controller.downloadingModels = true;
       controller.downloadProgress = 0.42;
@@ -97,14 +119,35 @@ void main() {
 
       await tester.pumpWidget(
         MediaQuery(
+          key: ValueKey('mq_${tc.size.width}x${tc.size.height}'),
           data: MediaQueryData(
-            size: size,
-            textScaler: const TextScaler.linear(1.15),
+            size: tc.size,
+            viewPadding: tc.viewPadding,
+            padding: tc.viewPadding,
+            textScaler: const TextScaler.linear(1.25),
           ),
           child: BabelFloatApp(controller: controller),
         ),
       );
       await tester.pumpAndSettle();
+
+      // Verify top header strictly clears status bar / punch-hole cutout and buttons don't overlap title
+      final expectedTop = tc.viewPadding.top > tc.nativeTop
+          ? tc.viewPadding.top
+          : tc.nativeTop;
+      final headerRowRect =
+          tester.getRect(find.byKey(const Key('main_header_row')));
+      final titleRect = tester.getRect(find.text('BabelFloat'));
+      final langRect =
+          tester.getRect(find.byKey(const Key('ui_language_toggle')));
+      final startRect =
+          tester.getRect(find.byKey(const Key('main_start_button')));
+      expect(headerRowRect.top, greaterThanOrEqualTo(expectedTop));
+      expect(titleRect.top, greaterThanOrEqualTo(expectedTop));
+      expect(startRect.top, greaterThanOrEqualTo(expectedTop));
+      expect(titleRect.overlaps(langRect), isFalse);
+      expect(titleRect.overlaps(startRect), isFalse);
+      expect(langRect.overlaps(startRect), isFalse);
 
       await tester.tap(find.text('历史与导出'));
       await tester.pumpAndSettle();
@@ -112,16 +155,17 @@ void main() {
 
       await tester.tap(find.text('模型与设置'));
       await tester.pumpAndSettle();
-      final verticalScrollable = find
-          .byWidgetPredicate(
-            (w) => w is Scrollable && w.axisDirection == AxisDirection.down,
+      final settingsScrollable = find
+          .descendant(
+            of: find.byKey(const Key('settings_list_view')),
+            matching: find.byType(Scrollable),
           )
-          .last;
+          .first;
       final pauseFinder = find.text('暂停（保留进度）');
       await tester.scrollUntilVisible(
         pauseFinder,
-        250,
-        scrollable: verticalScrollable,
+        180,
+        scrollable: settingsScrollable,
       );
       expect(pauseFinder, findsOneWidget);
     }

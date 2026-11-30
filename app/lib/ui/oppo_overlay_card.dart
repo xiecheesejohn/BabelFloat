@@ -96,8 +96,68 @@ class _OppoOverlayCardState extends State<OppoOverlayCard> {
         !widget.isStandaloneMode;
 
     final double compactMaxHeight =
-        (c.subtitleContextLines * (c.showOriginal ? 66.0 : 40.0) + 74.0)
-            .clamp(136.0, 440.0);
+        (c.subtitleContextLines * (c.showOriginal ? 66.0 : 40.0) + 118.0)
+            .clamp(176.0, 460.0);
+
+    final cardSurface = AnimatedContainer(
+      duration: const Duration(milliseconds: 200),
+      curve: Curves.easeOutCubic,
+      decoration: BoxDecoration(
+        color: const Color(0xFF14161A).withValues(alpha: c.overlayOpacity),
+        borderRadius: BorderRadius.circular(18),
+        border: Border.all(
+          color: c.overlayLocked
+              ? const Color(0xFF38BDF8).withValues(alpha: 0.55)
+              : Colors.white.withValues(alpha: 0.14),
+          width: 1,
+        ),
+        boxShadow: [
+          BoxShadow(
+            color: Colors.black.withValues(alpha: 0.42),
+            blurRadius: 24,
+            offset: const Offset(0, 10),
+          ),
+        ],
+      ),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          AnimatedCrossFade(
+            duration: const Duration(milliseconds: 160),
+            crossFadeState: toolbarVisible
+                ? CrossFadeState.showFirst
+                : CrossFadeState.showSecond,
+            firstChild: _buildTopToolbar(context, c),
+            secondChild: const SizedBox(height: 6),
+          ),
+          Flexible(
+            child: segments.isEmpty
+                ? SingleChildScrollView(child: _buildEmptyState(c))
+                : ListView.builder(
+                    controller: _scrollController,
+                    padding: const EdgeInsets.fromLTRB(16, 6, 16, 12),
+                    shrinkWrap: !c.overlayExpanded,
+                    itemCount: visibleCount,
+                    itemBuilder: (context, index) {
+                      final seg = c.overlayExpanded
+                          ? segments[index]
+                          : segments[segments.length - visibleCount + index];
+                      final isLatest =
+                          index == visibleCount - 1 && !c.overlayExpanded;
+                      return _buildSegmentTile(
+                        seg,
+                        c,
+                        dimmed: !isLatest &&
+                            !c.overlayExpanded &&
+                            visibleCount > 1,
+                      );
+                    },
+                  ),
+          ),
+          if (c.overlayExpanded) _buildExpandedFooter(context, c),
+        ],
+      ),
+    );
 
     return MouseRegion(
       onEnter: (_) {
@@ -122,67 +182,12 @@ class _OppoOverlayCardState extends State<OppoOverlayCard> {
           ),
           child: ClipRRect(
             borderRadius: BorderRadius.circular(18),
-            child: BackdropFilter(
-              filter: ImageFilter.blur(sigmaX: 18, sigmaY: 18),
-              child: AnimatedContainer(
-                duration: const Duration(milliseconds: 200),
-                curve: Curves.easeOutCubic,
-                decoration: BoxDecoration(
-                  color:
-                      const Color(0xFF14161A).withValues(alpha: c.overlayOpacity),
-                  borderRadius: BorderRadius.circular(18),
-                  border: Border.all(
-                    color: c.overlayLocked
-                        ? const Color(0xFF38BDF8).withValues(alpha: 0.55)
-                        : Colors.white.withValues(alpha: 0.14),
-                    width: 1,
+            child: Platform.isAndroid
+                ? cardSurface
+                : BackdropFilter(
+                    filter: ImageFilter.blur(sigmaX: 18, sigmaY: 18),
+                    child: cardSurface,
                   ),
-                  boxShadow: [
-                    BoxShadow(
-                      color: Colors.black.withValues(alpha: 0.42),
-                      blurRadius: 24,
-                      offset: const Offset(0, 10),
-                    ),
-                  ],
-                ),
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    AnimatedCrossFade(
-                      duration: const Duration(milliseconds: 160),
-                      crossFadeState: toolbarVisible
-                          ? CrossFadeState.showFirst
-                          : CrossFadeState.showSecond,
-                      firstChild: _buildTopToolbar(context, c),
-                      secondChild: const SizedBox(height: 6),
-                    ),
-                    Flexible(
-                      child: segments.isEmpty
-                          ? _buildEmptyState(c)
-                          : ListView.builder(
-                              controller: _scrollController,
-                              padding: const EdgeInsets.fromLTRB(16, 6, 16, 12),
-                              shrinkWrap: !c.overlayExpanded,
-                              itemCount: visibleCount,
-                              itemBuilder: (context, index) {
-                                final seg = c.overlayExpanded
-                                    ? segments[index]
-                                    : segments[
-                                        segments.length - visibleCount + index];
-                                final isLatest =
-                                    index == visibleCount - 1 && !c.overlayExpanded;
-                                return _buildSegmentTile(seg, c,
-                                    dimmed: !isLatest &&
-                                        !c.overlayExpanded &&
-                                        visibleCount > 1);
-                              },
-                            ),
-                    ),
-                    if (c.overlayExpanded) _buildExpandedFooter(context, c),
-                  ],
-                ),
-              ),
-            ),
           ),
         ),
       ),

@@ -36,7 +36,8 @@ android {
 
     packaging {
         jniLibs {
-            useLegacyPackaging = true
+            // Android 15/16 16 KB page-size standard: store uncompressed .so files 16 KB zip-aligned in APK.
+            useLegacyPackaging = false
             excludes += listOf("lib/armeabi-v7a/**", "lib/x86/**", "lib/x86_64/**")
         }
     }
