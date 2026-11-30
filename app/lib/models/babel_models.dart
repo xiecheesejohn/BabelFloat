@@ -112,6 +112,7 @@ class HotwordPresetInfo {
 
   static const Map<String, String> _enNames = {
     'livestream_memes': 'Livestream Memes & Slang',
+    'cs2': 'CS2 Esports, Pros & Callouts',
     'gaming': 'Gaming & Esports',
     'vtuber_acg': 'ACG & VTuber Streams',
     'geo_resources': 'Geography & Natural Resources',

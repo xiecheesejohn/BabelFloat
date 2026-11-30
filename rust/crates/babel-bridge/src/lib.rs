@@ -180,18 +180,35 @@ impl BabelController {
             &config.source_lang,
         );
         let use_sensevoice_only = config.asr_engine.eq_ignore_ascii_case("sensevoice");
+        // SenseVoiceSmall only supports {zh, en, ja, ko, yue}. For other explicitly selected
+        // source languages (such as Russian `ru`), disable SenseVoice Pass-1 drafts completely
+        // so it never hallucinates garbled Japanese/Chinese drafts over Russian audio!
+        let sensevoice_supports_source = {
+            let sl = config.source_lang.trim();
+            sl.is_empty()
+                || sl.eq_ignore_ascii_case("auto")
+                || sl.eq_ignore_ascii_case("zh")
+                || sl.eq_ignore_ascii_case("en")
+                || sl.eq_ignore_ascii_case("ja")
+                || sl.eq_ignore_ascii_case("ko")
+                || sl.eq_ignore_ascii_case("yue")
+        };
         let (draft_asr, final_asr) = if config.cloud.is_asr_active() {
             // Cloud ASR mode:
             // Keep ultra-fast local SenseVoice CPU (~40ms) for instant Pass-1 drafts on its own
-            // dedicated thread, and build an INDEPENDENT local Pass-2 fallback (preferring local
-            // Whisper Metal when installed, never sharing Pass-1's Mutex!) so cloud timeouts
-            // NEVER block audio ingestion AND fall back to high-accuracy local Whisper!
-            let local_draft = build_draft_asr_engine(
-                &config.models.asr_model,
-                &config.models.asr_tokens,
-                &config.source_lang,
-                4,
-            );
+            // dedicated thread (when source language is supported by SenseVoice), and build an
+            // INDEPENDENT local Pass-2 fallback (preferring local Whisper Metal when installed,
+            // never sharing Pass-1's Mutex!) so cloud timeouts NEVER block audio ingestion!
+            let local_draft = if sensevoice_supports_source {
+                build_draft_asr_engine(
+                    &config.models.asr_model,
+                    &config.models.asr_tokens,
+                    &config.source_lang,
+                    4,
+                )
+            } else {
+                None
+            };
             let fallback = if config.cloud.fallback_to_local {
                 let whisper_choice = if use_sensevoice_only {
                     None
@@ -232,13 +249,15 @@ impl BabelController {
             );
             let local_draft = if use_sensevoice_only {
                 Some(Arc::clone(&local_final))
-            } else {
+            } else if sensevoice_supports_source {
                 build_draft_asr_engine(
                     &config.models.asr_model,
                     &config.models.asr_tokens,
                     &config.source_lang,
                     4,
                 )
+            } else {
+                None
             };
             (local_draft, local_final)
         };

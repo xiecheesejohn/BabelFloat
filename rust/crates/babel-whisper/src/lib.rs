@@ -118,6 +118,13 @@ pub extern "C" fn bw_transcribe(
     for i in 0..num_segments {
         if let Some(seg) = state.get_segment(i) {
             if let Ok(s) = seg.to_str() {
+                let nsp = seg.no_speech_probability();
+                let seg_chars = s.trim().chars().count();
+                // Drop Whisper silence/noise phantom segments (e.g. "Yeah.", "Okay.", "Twitch.",
+                // "(upbeat music)") where Whisper itself reports high no-speech probability!
+                if nsp > 0.85 || (nsp > 0.65 && seg_chars <= 16) {
+                    continue;
+                }
                 text.push_str(s);
             }
         }

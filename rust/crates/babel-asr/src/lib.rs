@@ -126,7 +126,35 @@ impl DynamicWhisperAsr {
 
     fn compose_prompt(&self, context_hint: Option<&str>, effective_lang: &str) -> String {
         let ctx = context_hint.unwrap_or("").trim();
-        let base = self.base_hotwords_prompt.trim();
+        let base_raw = self.base_hotwords_prompt.trim();
+        // When decoding Russian (`ru`), NEVER leak CJK/Japanese/Korean hotwords into Whisper's
+        // initial_prompt — otherwise Whisper-Small can drift from Russian into Japanese!
+        let base_owned: String;
+        let base: &str = if effective_lang.eq_ignore_ascii_case("ru") {
+            let filtered: Vec<&str> = base_raw
+                .split(|c: char| c == ',' || c == '、')
+                .map(str::trim)
+                .filter(|tok| {
+                    !tok.is_empty()
+                        && !tok.chars().any(|c| {
+                            ('\u{3040}'..='\u{30FF}').contains(&c)
+                                || ('\u{FF65}'..='\u{FF9F}').contains(&c)
+                                || ('\u{4E00}'..='\u{9FFF}').contains(&c)
+                                || ('\u{AC00}'..='\u{D7AF}').contains(&c)
+                        })
+                })
+                .collect();
+            base_owned = if filtered.is_empty() {
+                "Разговор на русском языке.".to_string()
+            } else if filtered[0].contains("русском") {
+                filtered.join(", ")
+            } else {
+                format!("Разговор на русском языке: {}", filtered.join(", "))
+            };
+            base_owned.as_str()
+        } else {
+            base_raw
+        };
         // When decoding Mandarin Chinese (explicit or detected by Pass-1 consensus), ensure a
         // Simplified Chinese anchor exists so Whisper doesn't drift into Traditional Chinese.
         let zh_anchor = if effective_lang.eq_ignore_ascii_case("zh")

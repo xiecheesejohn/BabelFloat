@@ -8,7 +8,8 @@ pub mod types;
 pub use aec::EchoGuard;
 pub use clock::SampleClock;
 pub use hotwords::{
-    build_whisper_initial_prompt, match_slang_glossary_hints, HotwordPreset, PRESET_HOTWORDS,
+    build_whisper_initial_prompt, match_slang_glossary_hints, repair_domain_asr_typos,
+    HotwordPreset, PRESET_HOTWORDS,
 };
 pub use pipeline::{BabelPipeline, PipelineHandle};
 pub use traits::{

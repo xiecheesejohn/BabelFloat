@@ -30,7 +30,7 @@ Supports **macOS / Windows / Linux / Android** · **Chinese / English UI switche
 - **Local Offline / Cloud API / Custom OpenAI Providers**:
   - **100% Offline**: Silero VAD v5 + SenseVoice-Small / Whisper + Tencent HY-MT1.5 GGUF (Apple Silicon Metal accelerated).
   - **Cloud & Custom APIs**: Built-in SiliconFlow, Groq, DeepSeek, local Ollama, plus any OpenAI-compatible endpoint; 3-way concurrent streaming translation with automatic local fallback.
-- **10 Built-in Domain Hotword & Glossary Packs**: Livestream memes & chat slang (`Chat → 水友们`, `Cooked`, `Skill issue`), gaming/esports, ACG/VTuber, geography & natural resources, world countries & places, IT/AI, finance, and custom hotwords.
+- **11 Built-in Domain Hotword & Glossary Packs**: Livestream memes & chat slang (`Chat → 水友们`, `Cooked`, `Skill issue`), **CS2 esports pro IDs, CN player nicknames & callouts** (`ZywOo`, `donk`, `m0NESY`, `JamYoung/小鞠`, `z4kr/三叶`, `TYLOO`, `Mirage`), gaming/esports, ACG/VTuber, geography & natural resources, world countries & places, IT/AI, finance, and custom hotwords.
 - **Instant Chinese / English UI Switching**: 1-click live language switching between Simplified Chinese (`中文`) and `English` across every platform with zero restart.
 - **History, 1-Click Direct Copy & Multi-Format Export**: Automatically saves sessions with clock-synced 16 kHz WAV recordings, supports direct text selection and 1-click copying of translations, bilingual text, and formatted `SRT / VTT / MD / TXT` subtitles, plus full-text search, bidirectional context refinement, and `.wav` export.
 

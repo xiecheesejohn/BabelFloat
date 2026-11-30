@@ -50,6 +50,7 @@ class BabelAppController extends ChangeNotifier {
 
   double systemLevel = 0.0;
   double micLevel = 0.0;
+  final Set<int> _discardedSegmentIds = <int>{};
 
   // Floating subtitle overlay state
   bool showOriginal = true;
@@ -72,6 +73,7 @@ class BabelAppController extends ChangeNotifier {
   List<HotwordPresetInfo> hotwordPresets = const [];
   Set<String> enabledHotwordPresets = {
     'livestream_memes',
+    'cs2',
     'internet',
     'it',
     'ai',
@@ -695,6 +697,7 @@ class BabelAppController extends ChangeNotifier {
     }
 
     liveSegments.clear();
+    _discardedSegmentIds.clear();
     final cfg = {
       'source_lang': sourceLang,
       'target_lang': targetLang,
@@ -791,11 +794,76 @@ class BabelAppController extends ChangeNotifier {
 
       if (type == 'segment_updated' && data is Map<String, dynamic>) {
         final seg = SubtitleSegment.fromJson(data);
+        if (seg.status != SubtitleStatus.draft && seg.sourceText.trim().isEmpty) {
+          _discardedSegmentIds.add(seg.id);
+          if (_discardedSegmentIds.length > 512) {
+            _discardedSegmentIds.remove(_discardedSegmentIds.first);
+          }
+          liveSegments.removeWhere((s) => s.id == seg.id);
+          dirty = true;
+          captionChanged = true;
+          continue;
+        }
+        if (seg.status == SubtitleStatus.draft && _discardedSegmentIds.contains(seg.id)) {
+          continue;
+        }
+        var nextSeg = seg;
         final idx = liveSegments.indexWhere((s) => s.id == seg.id);
         if (idx >= 0) {
-          liveSegments[idx] = seg;
+          final existing = liveSegments[idx];
+          if (existing.status != SubtitleStatus.draft &&
+              seg.status == SubtitleStatus.draft) {
+            continue;
+          }
+          if (existing.status == SubtitleStatus.draft &&
+              seg.status == SubtitleStatus.draft &&
+              seg.sourceText.length < existing.sourceText.length) {
+            nextSeg = SubtitleSegment(
+              id: seg.id,
+              sessionId: seg.sessionId,
+              source: seg.source,
+              startMs: seg.startMs,
+              endMs: seg.endMs,
+              detectedLang: seg.detectedLang,
+              targetLang: seg.targetLang,
+              sourceText: existing.sourceText,
+              translatedText: seg.translatedText,
+              status: seg.status,
+              prevSourceText: seg.prevSourceText,
+              prevTranslatedText: seg.prevTranslatedText,
+              revisionCount: seg.revisionCount,
+              revisionKind: seg.revisionKind,
+            );
+          }
+          final sameLangClear = nextSeg.detectedLang.isNotEmpty &&
+              nextSeg.detectedLang.toLowerCase() == targetLang.toLowerCase();
+          if (nextSeg.translatedText.isEmpty &&
+              existing.translatedText.isNotEmpty &&
+              !sameLangClear) {
+            nextSeg = SubtitleSegment(
+              id: nextSeg.id,
+              sessionId: nextSeg.sessionId,
+              source: nextSeg.source,
+              startMs: nextSeg.startMs,
+              endMs: nextSeg.endMs,
+              detectedLang: nextSeg.detectedLang,
+              targetLang: nextSeg.targetLang,
+              sourceText: nextSeg.sourceText,
+              translatedText: existing.translatedText,
+              status: nextSeg.status,
+              prevSourceText: nextSeg.prevSourceText,
+              prevTranslatedText: nextSeg.prevTranslatedText,
+              revisionCount: nextSeg.revisionCount,
+              revisionKind: nextSeg.revisionKind,
+            );
+          }
+          liveSegments[idx] = nextSeg;
         } else {
-          liveSegments.add(seg);
+          var insertAt = liveSegments.length;
+          while (insertAt > 0 && liveSegments[insertAt - 1].id > nextSeg.id) {
+            insertAt--;
+          }
+          liveSegments.insert(insertAt, nextSeg);
         }
         dirty = true;
         captionChanged = true;

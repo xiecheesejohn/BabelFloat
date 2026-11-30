@@ -1,7 +1,7 @@
 name: babelfloat
 description: Local-only ASR + auto translation + OPPO-style floating subtitle overlay for macOS, Windows, and Android.
 publish_to: 'none'
-version: 0.1.0+1
+version: 0.2.0+2
 
 environment:
   sdk: ^3.7.0

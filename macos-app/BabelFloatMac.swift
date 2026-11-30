@@ -335,14 +335,35 @@ final class RustEngineBridge {
 // ============================================================================
 
 @available(macOS 13.0, *)
-final class SystemAudioCapturer: NSObject, SCStreamOutput {
+final class SystemAudioCapturer: NSObject, SCStreamOutput, SCStreamDelegate {
     private var stream: SCStream?
     private var resamplePos: Double = 0.0
     private var lastMonoSample: Float = 0.0
     private var loggedFormat = false
+    private let stateLock = NSLock()
+    private var isStopping = false
+    var onStreamStopped: ((Error) -> Void)?
+
+    private func setStopping(_ value: Bool) {
+        stateLock.withLock { isStopping = value }
+    }
+
+    private func setActiveStream(_ sc: SCStream?) {
+        stateLock.withLock { stream = sc }
+    }
+
+    private func detachStreamForStop() -> SCStream? {
+        stateLock.withLock {
+            isStopping = true
+            let sc = stream
+            stream = nil
+            return sc
+        }
+    }
 
     func start() async throws {
         await stop()
+        setStopping(false)
         resamplePos = 0.0
         lastMonoSample = 0.0
         loggedFormat = false
@@ -362,17 +383,29 @@ final class SystemAudioCapturer: NSObject, SCStreamOutput {
         cfg.height = 2
         cfg.minimumFrameInterval = CMTime(value: 1, timescale: 1)
 
-        let sc = SCStream(filter: filter, configuration: cfg, delegate: nil)
+        let sc = SCStream(filter: filter, configuration: cfg, delegate: self)
         try sc.addStreamOutput(self, type: .audio, sampleHandlerQueue: DispatchQueue(label: "com.babelfloat.sckit.audio"))
         try await sc.startCapture()
-        self.stream = sc
+        setActiveStream(sc)
     }
 
     func stop() async {
-        if let sc = stream {
+        if let sc = detachStreamForStop() {
             try? await sc.stopCapture()
-            stream = nil
         }
+    }
+
+    func stream(_ stream: SCStream, didStopWithError error: Error) {
+        let shouldNotify = stateLock.withLock {
+            let notify = !isStopping && (self.stream === stream)
+            if self.stream === stream {
+                self.stream = nil
+            }
+            return notify
+        }
+        guard shouldNotify else { return }
+        NSLog("BabelFloat SCKit stream stopped unexpectedly: %@", error.localizedDescription)
+        onStreamStopped?(error)
     }
 
     func stream(_ stream: SCStream, didOutputSampleBuffer sampleBuffer: CMSampleBuffer, of type: SCStreamOutputType) {
@@ -1247,6 +1280,15 @@ struct HotwordPresetItem: Identifiable {
             sampleEn: "Chat, Cooked, Skill issue, Clutch, Copium, Cheese, Pog, KEKW, 破防, 红温, 下饭, 切片"
         ),
         .init(
+            id: "cs2",
+            titleZh: "CS2 电竞·选手与点位",
+            titleEn: "CS2 Esports, Pros & Callouts",
+            badgeZh: "识别+选手/点位",
+            badgeEn: "ASR + CS2",
+            sampleZh: "s1mple(森破), ZywOo(载物), donk, m0NESY(小孩), JamYoung(小鞠), z4kr(三叶), Mirage/Inferno, 香蕉道, 连接, VIP, 跳台, 甜甜圈, K1, 大狙",
+            sampleEn: "s1mple, ZywOo, donk, m0NESY, JamYoung, z4kr, TYLOO, Mirage, Inferno, Banana, Connector, Jungle, Pit, Coffins, Donut, Secret, AWP"
+        ),
+        .init(
             id: "gaming",
             titleZh: "游戏与电竞",
             titleEn: "Gaming & Esports",
@@ -1304,19 +1346,19 @@ struct HotwordPresetItem: Identifiable {
             id: "ai",
             titleZh: "AI 与大模型",
             titleEn: "AI & Large Language Models",
-            badgeZh: nil,
-            badgeEn: nil,
-            sampleZh: "LLM, ASR, VAD, AEC, ONNX, GGUF, Whisper, Qwen, Hunyuan, Gemini, Claude",
-            sampleEn: "LLM, ASR, VAD, AEC, ONNX, GGUF, Whisper, Qwen, Hunyuan, Gemini, Claude"
+            badgeZh: "识别+纠错/术语",
+            badgeEn: "ASR + AI",
+            sampleZh: "Gemini, DeepSeek, Claude, OpenAI, Anthropic, ChatGPT, 幻方量化, Antigravity, MoE, TPU, RAG, 算力",
+            sampleEn: "Gemini, DeepSeek, Claude, OpenAI, Anthropic, ChatGPT, High-Flyer Quant, Antigravity, MoE, TPU, RAG"
         ),
         .init(
             id: "finance",
             titleZh: "金融与投资",
             titleEn: "Finance & Investing",
-            badgeZh: nil,
-            badgeEn: nil,
-            sampleZh: "IPO, ETF, PE, ROE, CPI, Fed, Nasdaq, 美联储, 量化, 期权",
-            sampleEn: "IPO, ETF, PE, ROE, CPI, Fed, Nasdaq, Quantitative, Options"
+            badgeZh: "识别+纠错",
+            badgeEn: "ASR + Fix",
+            sampleZh: "IPO, ETF, 幻方量化, 量化, 对冲, 私募, PE, ROE, CPI, Fed, Nasdaq, 美联储, 期权",
+            sampleEn: "IPO, ETF, High-Flyer Quant, Quantitative, Hedge Fund, PE, ROE, CPI, Fed, Nasdaq, Options"
         ),
         .init(
             id: "pro",
@@ -1952,16 +1994,34 @@ final class BabelViewModel: ObservableObject {
     @Published var sourceLang = "auto"
     @Published var targetLang = "zh"
     @Published var selectedHotwordPresets: Set<String> = {
-        if let arr = UserDefaults.standard.stringArray(forKey: "babelfloat.hotwordPresets") {
-            return Set(arr)
+        let defaults = UserDefaults.standard
+        if let arr = defaults.stringArray(forKey: "babelfloat.hotwordPresets") {
+            var set = Set(arr)
+            if !defaults.bool(forKey: "babelfloat.migrated.cs2Preset") {
+                set.insert("cs2")
+                defaults.set(Array(set), forKey: "babelfloat.hotwordPresets")
+                defaults.set(true, forKey: "babelfloat.migrated.cs2Preset")
+            }
+            return set
         }
-        return ["livestream_memes", "gaming", "geo_resources", "world_places", "internet", "it", "ai"]
+        defaults.set(true, forKey: "babelfloat.migrated.cs2Preset")
+        return ["livestream_memes", "cs2", "gaming", "geo_resources", "world_places", "internet", "it", "ai"]
     }() {
         didSet {
             UserDefaults.standard.set(Array(selectedHotwordPresets), forKey: "babelfloat.hotwordPresets")
         }
     }
-    @Published var customHotwords: String = UserDefaults.standard.string(forKey: "babelfloat.customHotwords") ?? "Twitch, BabelFloat, TeamSpeak" {
+    @Published var customHotwords: String = {
+        let defaults = UserDefaults.standard
+        let saved = defaults.string(forKey: "babelfloat.customHotwords")
+        if let saved, saved == "Twitch, BabelFloat, TeamSpeak" && !defaults.bool(forKey: "babelfloat.migrated.emptyCustomHotwords") {
+            defaults.set("", forKey: "babelfloat.customHotwords")
+            defaults.set(true, forKey: "babelfloat.migrated.emptyCustomHotwords")
+            return ""
+        }
+        defaults.set(true, forKey: "babelfloat.migrated.emptyCustomHotwords")
+        return saved ?? ""
+    }() {
         didSet {
             UserDefaults.standard.set(customHotwords, forKey: "babelfloat.customHotwords")
         }
@@ -2004,6 +2064,9 @@ final class BabelViewModel: ObservableObject {
     private var lastOverlayHoverDate: Date = .distantPast
     private let engineQueue = DispatchQueue(label: "com.babelfloat.engine.lifecycle", qos: .userInitiated)
     private let scCapturer = SystemAudioCapturer()
+    private var scRecoveryTask: Task<Void, Never>?
+    private var wakeObservers: [NSObjectProtocol] = []
+    private var discardedSegmentIds: Set<Int> = []
     let dataDir: String
     let modelsDir: String
 
@@ -2039,6 +2102,56 @@ final class BabelViewModel: ObservableObject {
             refreshHistory()
         } else {
             statusMessage = L("未找到 libbabel_bridge.dylib", "libbabel_bridge.dylib not found")
+        }
+
+        scCapturer.onStreamStopped = { [weak self] error in
+            Task { @MainActor in
+                self?.scheduleSystemAudioRecovery(reason: "SCStream stopped: \(error.localizedDescription)")
+            }
+        }
+        let wsCenter = NSWorkspace.shared.notificationCenter
+        for name: NSNotification.Name in [
+            NSWorkspace.didWakeNotification,
+            NSWorkspace.screensDidWakeNotification,
+            NSWorkspace.sessionDidBecomeActiveNotification,
+        ] {
+            let obs = wsCenter.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
+                Task { @MainActor in
+                    self?.scheduleSystemAudioRecovery(reason: "system wake (\(name.rawValue))")
+                }
+            }
+            wakeObservers.append(obs)
+        }
+    }
+
+    private func scheduleSystemAudioRecovery(reason: String) {
+        guard isRunning, captureMode != .micOnly else { return }
+        scRecoveryTask?.cancel()
+        scRecoveryTask = Task { @MainActor [weak self] in
+            guard let self else { return }
+            NSLog("BabelFloat recovering system audio capture (%@)...", reason)
+            let delays: [UInt64] = [1_000_000_000, 2_000_000_000, 4_000_000_000]
+            for (idx, delayNs) in delays.enumerated() {
+                try? await Task.sleep(nanoseconds: delayNs)
+                guard !Task.isCancelled, self.isRunning, self.captureMode != .micOnly else { return }
+                do {
+                    try await self.scCapturer.start()
+                    NSLog("BabelFloat system audio capture recovered on attempt #%d", idx + 1)
+                    if let msg = self.statusMessage,
+                       msg.contains("系统音频") || msg.contains("System audio") {
+                        self.statusMessage = nil
+                    }
+                    return
+                } catch {
+                    NSLog("BabelFloat system audio recovery attempt #%d failed: %@", idx + 1, error.localizedDescription)
+                }
+            }
+            if self.isRunning && self.captureMode != .micOnly {
+                self.statusMessage = self.L(
+                    "系统休眠唤醒后系统音频采集未能自动恢复，请点击停止后重新开始",
+                    "System audio capture could not recover after wake; please Stop and Start again."
+                )
+            }
         }
     }
 
@@ -2517,6 +2630,9 @@ final class BabelViewModel: ObservableObject {
 
     func start() {
         hasPendingModelChanges = false
+        scRecoveryTask?.cancel()
+        scRecoveryTask = nil
+        discardedSegmentIds.removeAll()
         transcriptStore.segments.removeAll()
         let isSenseVoice = selectedAsrEngine == "sensevoice"
         let whisperFile = selectedAsrEngine == "whisper_turbo"
@@ -2535,6 +2651,13 @@ final class BabelViewModel: ObservableObject {
                 "Starting engine (\(asrLabel) + \(mtLabel))..."
             )
         }
+        // Pass enabled hotword presets in canonical priority order (AI & CS2 first) instead of
+        // Swift Set's randomized iteration order so Whisper's initial_prompt is 100% deterministic!
+        let orderedPresets: [String] = {
+            let priority = ["ai", "cs2", "livestream_memes", "gaming", "geo_resources", "world_places", "vtuber_acg", "internet", "it", "finance", "pro"]
+            return priority.filter { selectedHotwordPresets.contains($0) }
+                + selectedHotwordPresets.filter { !priority.contains($0) }.sorted()
+        }()
         let cfg: [String: Any] = [
             "asr_engine": isSenseVoice ? "sensevoice" : "whisper",
             "source_lang": sourceLang,
@@ -2543,7 +2666,7 @@ final class BabelViewModel: ObservableObject {
             "selected_mic_id": selectedMicId as Any,
             "record_audio": recordAudio,
             "enable_aec": enableAec,
-            "hotword_presets": Array(selectedHotwordPresets),
+            "hotword_presets": orderedPresets,
             "custom_hotwords": customHotwords,
             "cloud": cloudConfigDict,
             "data_dir": dataDir,
@@ -2601,6 +2724,8 @@ final class BabelViewModel: ObservableObject {
 
     func stop(completion: (() -> Void)? = nil) {
         // Immediately update UI & stop capture on MainActor (0ms latency, zero UI freeze!).
+        scRecoveryTask?.cancel()
+        scRecoveryTask = nil
         pollTimer?.invalidate()
         pollTimer = nil
         isRunning = false
@@ -2847,6 +2972,19 @@ final class BabelViewModel: ObservableObject {
             }
             if type == "segment_updated", let d = body["data"] as? [String: Any] {
                 var seg = RustEngineBridge.parseSubtitle(d)
+                // If Pass-2 or VAD finalized a previously flashed Pass-1 draft as empty (dropped noise/hallucination),
+                // remove that ghost draft row cleanly and prevent late out-of-order Draft events from resurrecting it.
+                if !seg.isDraft && seg.sourceText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    discardedSegmentIds.insert(seg.id)
+                    if discardedSegmentIds.count > 512, let minId = discardedSegmentIds.min() {
+                        discardedSegmentIds.remove(minId)
+                    }
+                    transcriptStore.segments.removeAll { $0.id == seg.id }
+                    continue
+                }
+                if seg.isDraft && discardedSegmentIds.contains(seg.id) {
+                    continue
+                }
                 if let idx = transcriptStore.segments.firstIndex(where: { $0.id == seg.id }) {
                     let existing = transcriptStore.segments[idx]
                     // Never let a stale background auto-event overwrite a user's manual edit,
@@ -2862,16 +3000,25 @@ final class BabelViewModel: ObservableObject {
                         seg.sourceText = existing.sourceText
                     }
                     // Preserve live draft translation across intermediate ASR refreshes so the
-                    // translated line never flickers blank while new words are being translated.
-                    let sameLangClear = !seg.isDraft
-                        && !seg.detectedLang.isEmpty
+                    // translated line never flickers blank while new words are being translated,
+                    // EXCEPT when the detected language matches targetLang (e.g. a Chinese sentence
+                    // opened with an English word that triggered false Draft MT, then corrected back to zh).
+                    let sameLangClear = !seg.detectedLang.isEmpty
                         && seg.detectedLang.lowercased() == targetLang.lowercased()
                     if seg.translatedText.isEmpty && !existing.translatedText.isEmpty && !sameLangClear {
                         seg.translatedText = existing.translatedText
                     }
                     transcriptStore.segments[idx] = seg
                 } else {
-                    transcriptStore.segments.append(seg)
+                    // Insert sorted by monotonic segment ID so an out-of-order Pass-1/Pass-2 event
+                    // never appends an older sentence after a newer one.
+                    if let insertIdx = transcriptStore.segments.lastIndex(where: { $0.id < seg.id }) {
+                        transcriptStore.segments.insert(seg, at: insertIdx + 1)
+                    } else if transcriptStore.segments.isEmpty {
+                        transcriptStore.segments.append(seg)
+                    } else {
+                        transcriptStore.segments.insert(seg, at: 0)
+                    }
                 }
             } else if type == "audio_level", let d = body["data"] as? [String: Any] {
                 let rms = d["rms"] as? Double ?? 0
@@ -3388,6 +3535,7 @@ struct LiveConsoleTab: View {
                         Text("English").tag("en")
                         Text("日本語").tag("ja")
                         Text("한국어").tag("ko")
+                        Text(vm.L("Русский（俄语）", "Русский (Russian)")).tag("ru")
                     }
                     .frame(width: 215)
 

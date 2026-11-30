@@ -300,13 +300,14 @@ fn default_auto() -> String {
 
 fn default_presets() -> Vec<String> {
     vec![
+        "ai".to_string(),
+        "cs2".to_string(),
         "livestream_memes".to_string(),
         "gaming".to_string(),
         "geo_resources".to_string(),
         "world_places".to_string(),
         "internet".to_string(),
         "it".to_string(),
-        "ai".to_string(),
     ]
 }
 

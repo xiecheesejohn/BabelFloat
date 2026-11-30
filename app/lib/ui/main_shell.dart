@@ -355,6 +355,9 @@ class _MainShellState extends State<MainShell> {
                               value: 'ko',
                               child: Text(c.t('韩语 (KO)', 'Korean (KO)'))),
                           DropdownMenuItem(
+                              value: 'ru',
+                              child: Text(c.t('俄语 (RU)', 'Russian (RU)'))),
+                          DropdownMenuItem(
                               value: 'zh',
                               child: Text(c.t('中文 (ZH)', 'Chinese (ZH)'))),
                         ],

@@ -31,7 +31,12 @@ struct SourceStreamState {
     start_sample: u64,
     last_voice_sample: u64,
     last_draft_sample: u64,
-    /// Consecutive low-energy samples (`rms < 0.012`) tracked during active speech so
+    /// Exponential moving average of RMS during speech frames, so breath-pause energy dip
+    /// detection scales proportionally for quiet speech without freezing low-RMS microphones.
+    speech_rms_ema: f32,
+    /// Whether this segment has already dispatched at least one Pass-1 draft job.
+    draft_dispatched: bool,
+    /// Consecutive low-energy samples (`rms < dip_threshold`) tracked during active speech so
     /// breath pauses over background music can still commit clauses cleanly without mid-word splits!
     low_energy_samples: u64,
     /// Trailing 250 ms ring buffer captured while idle to preserve utterance onset.
@@ -47,6 +52,8 @@ impl SourceStreamState {
             start_sample: 0,
             last_voice_sample: 0,
             last_draft_sample: 0,
+            speech_rms_ema: 0.0,
+            draft_dispatched: false,
             low_energy_samples: 0,
             preroll: VecDeque::with_capacity(PREROLL_SAMPLES + 2048),
             buffer: Vec::with_capacity(TARGET_SAMPLE_RATE as usize * 8),
@@ -68,6 +75,8 @@ impl SourceStreamState {
         self.start_sample = 0;
         self.last_voice_sample = 0;
         self.last_draft_sample = 0;
+        self.speech_rms_ema = 0.0;
+        self.draft_dispatched = false;
         self.low_energy_samples = 0;
         self.buffer.clear();
     }
@@ -486,6 +495,11 @@ impl BabelPipeline {
         let explicit_non_zh = !config.source_lang.is_empty()
             && !config.source_lang.eq_ignore_ascii_case("auto")
             && !config.source_lang.eq_ignore_ascii_case("zh");
+        let explicit_ru = config.source_lang.eq_ignore_ascii_case("ru");
+        // Dynamically suppresses Pass-1 SenseVoice when Pass-2 Whisper detects Russian (or any
+        // non-SenseVoice language) in `auto` mode — prevents SenseVoice from mishearing Russian
+        // as Japanese/Chinese and flashing garbled drafts or hijacking Pass-2 lang hints!
+        let suppress_sv_draft = Arc::new(AtomicBool::new(explicit_ru));
         let target_lang = Arc::new(RwLock::new(config.target_lang.clone()));
         let clock = Arc::new(SampleClock::new());
         let aec = Arc::new(EchoGuard::new(
@@ -501,6 +515,7 @@ impl BabelPipeline {
             Arc::new(RwLock::new(HashMap::new()));
         let live_draft_translations: Arc<RwLock<HashMap<u64, LiveDraftTranslation>>> =
             Arc::new(RwLock::new(HashMap::new()));
+        let hotword_presets = Arc::new(config.hotword_presets.clone());
         let shared_recent_context: Arc<RwLock<HashMap<AudioSourceKind, Vec<String>>>> =
             Arc::new(RwLock::new(HashMap::new()));
         let shared_recent_mt: Arc<Mutex<HashMap<AudioSourceKind, VecDeque<SubtitleSegment>>>> =
@@ -513,6 +528,9 @@ impl BabelPipeline {
         let draft_asr_thread = if let Some(fast_asr) = draft_asr.clone() {
             let dasr_mailbox = Arc::clone(&draft_asr_mailbox);
             let dasr_stop = Arc::clone(&stop_flag);
+            let dasr_suppress = Arc::clone(&suppress_sv_draft);
+            let dasr_presets = Arc::clone(&hotword_presets);
+            let dasr_shared_ctx = Arc::clone(&shared_recent_context);
             let dasr_target_lang = Arc::clone(&target_lang);
             let dasr_finalized = Arc::clone(&finalized_segments);
             let dasr_latest_text = Arc::clone(&latest_draft_text);
@@ -527,6 +545,9 @@ impl BabelPipeline {
                         Self::run_draft_asr_loop(
                             dasr_mailbox,
                             dasr_stop,
+                            dasr_suppress,
+                            dasr_presets,
+                            dasr_shared_ctx,
                             dasr_target_lang,
                             fast_asr,
                             dasr_finalized,
@@ -658,6 +679,8 @@ impl BabelPipeline {
         let refine_live_tr = Arc::clone(&live_draft_translations);
         let refine_shared_ctx = Arc::clone(&shared_recent_context);
         let refine_draft_asr = draft_asr.clone();
+        let refine_suppress_sv = Arc::clone(&suppress_sv_draft);
+        let refine_presets = Arc::clone(&hotword_presets);
         let refine_thread = thread::Builder::new()
             .name("babel-refine-worker".to_string())
             .spawn(move || {
@@ -670,6 +693,8 @@ impl BabelPipeline {
                     refine_metrics,
                     is_cloud_asr,
                     explicit_non_zh,
+                    refine_suppress_sv,
+                    refine_presets,
                     refine_target_lang,
                     refine_draft_asr,
                     final_asr,
@@ -694,6 +719,10 @@ impl BabelPipeline {
         let vad_has_draft_asr = draft_asr.is_some();
         let vad_mt_pending = Arc::clone(&mt_pending);
         let vad_metrics = Arc::clone(&metrics);
+        let vad_finalized = Arc::clone(&finalized_segments);
+        let vad_latest_text = Arc::clone(&latest_draft_text);
+        let vad_live_tr = Arc::clone(&live_draft_translations);
+        let vad_target_lang = Arc::clone(&target_lang);
         let vad_thread = thread::Builder::new()
             .name("babel-vad-draft-worker".to_string())
             .spawn(move || {
@@ -708,6 +737,10 @@ impl BabelPipeline {
                     vad_has_draft_asr,
                     vad_draft_asr_mailbox,
                     refine_tx,
+                    vad_finalized,
+                    vad_latest_text,
+                    vad_live_tr,
+                    vad_target_lang,
                     vad_mt_pending,
                     vad_metrics,
                     vad_event_tx,
@@ -780,6 +813,10 @@ impl BabelPipeline {
         has_draft_asr: bool,
         draft_asr_mailbox: Arc<LatestDraftAsrMailbox>,
         refine_tx: Sender<RefineJob>,
+        finalized_segments: Arc<RwLock<HashSet<u64>>>,
+        latest_draft_text: Arc<RwLock<HashMap<u64, (String, String)>>>,
+        live_draft_translations: Arc<RwLock<HashMap<u64, LiveDraftTranslation>>>,
+        target_lang: Arc<RwLock<String>>,
         mt_pending: Arc<AtomicUsize>,
         metrics: Arc<SessionMetrics>,
         event_tx: Sender<SubtitleEvent>,
@@ -840,6 +877,34 @@ impl BabelPipeline {
 
             let state = streams.get_mut(&chunk.source).unwrap();
 
+            let clear_discarded_draft = |seg_id: u64,
+                                         had_draft: bool,
+                                         source: AudioSourceKind,
+                                         start_ms: u64,
+                                         end_ms: u64| {
+                finalized_segments.write().insert(seg_id);
+                latest_draft_text.write().remove(&seg_id);
+                live_draft_translations.write().remove(&seg_id);
+                if had_draft {
+                    let _ = event_tx.try_send(SubtitleEvent::SegmentUpdated(SubtitleSegment {
+                        id: seg_id,
+                        session_id: session_id.clone(),
+                        source,
+                        start_ms,
+                        end_ms,
+                        detected_lang: String::new(),
+                        target_lang: target_lang.read().clone(),
+                        source_text: String::new(),
+                        translated_text: String::new(),
+                        status: SubtitleStatus::Final,
+                        prev_source_text: None,
+                        prev_translated_text: None,
+                        revision_count: 0,
+                        revision_kind: RevisionKind::None,
+                    }));
+                }
+            };
+
             if is_speech {
                 if !state.in_speech {
                     state.in_speech = true;
@@ -847,20 +912,27 @@ impl BabelPipeline {
                     let preroll_len = state.preroll.len() as u64;
                     state.start_sample = chunk.start_sample.saturating_sub(preroll_len);
                     state.last_draft_sample = chunk.start_sample;
+                    state.speech_rms_ema = 0.0;
+                    state.draft_dispatched = false;
                     state.low_energy_samples = 0;
                     state.buffer.clear();
                     state.buffer.extend(state.preroll.iter().copied());
                     state.preroll.clear();
                 }
-                if rms < 0.012 {
+                // Always advance last_voice_sample whenever Silero VAD detects speech so
+                // low-RMS microphone / speaker-bleed speech never freezes at start_sample.
+                state.last_voice_sample = chunk_end;
+                if state.speech_rms_ema == 0.0 {
+                    state.speech_rms_ema = rms;
+                } else {
+                    state.speech_rms_ema = state.speech_rms_ema * 0.85 + rms * 0.15;
+                }
+                let dip_threshold = (state.speech_rms_ema * 0.35).min(0.012);
+                if rms < dip_threshold {
                     state.low_energy_samples =
                         state.low_energy_samples.saturating_add(chunk.samples.len() as u64);
                 } else {
                     state.low_energy_samples = 0;
-                    state.last_voice_sample = chunk_end;
-                }
-                if state.last_voice_sample < state.start_sample {
-                    state.last_voice_sample = chunk_end;
                 }
                 state.buffer.extend_from_slice(&chunk.samples);
             } else if state.in_speech {
@@ -899,7 +971,15 @@ impl BabelPipeline {
                     };
 
                     let start_ms = SampleClock::samples_to_ms(state.start_sample);
-                    let end_ms = SampleClock::samples_to_ms(end_sample);
+                    let commit_end_sample = if forced_split {
+                        state
+                            .start_sample
+                            .saturating_add(commit_buf.len() as u64)
+                            .min(end_sample)
+                    } else {
+                        end_sample
+                    };
+                    let end_ms = SampleClock::samples_to_ms(commit_end_sample);
 
                     metrics.vad_commits.fetch_add(1, Ordering::Relaxed);
                     if forced_split {
@@ -928,22 +1008,34 @@ impl BabelPipeline {
                         was_forced_split: forced_split,
                         committed_at,
                     };
+                    let seg_id = state.segment_id;
+                    let had_draft = state.draft_dispatched;
                     if let Err(TrySendError::Full(_)) = refine_tx.try_send(job) {
                         warn!("Pass-2 refine queue full; dropping oldest stall to stay real-time");
+                        clear_discarded_draft(seg_id, had_draft, chunk.source, start_ms, end_ms);
                     }
 
                     state.reset();
                     if !carry_tail.is_empty() {
-                        // Start the next segment smoothly with the carried overlap.
+                        // Start the next segment smoothly with the carried overlap, with a short
+                        // anti-leapfrog grace window so the previous segment's Pass-2 finalize lands first.
                         state.in_speech = true;
                         state.segment_id = next_segment_id.fetch_add(1, Ordering::Relaxed);
                         state.start_sample =
                             chunk_end.saturating_sub(carry_tail.len() as u64);
                         state.last_voice_sample = chunk_end;
-                        state.last_draft_sample = chunk_end;
+                        state.last_draft_sample =
+                            chunk_end.saturating_add(SampleClock::ms_to_samples(250));
                         state.buffer = carry_tail;
                     }
                 } else {
+                    clear_discarded_draft(
+                        state.segment_id,
+                        state.draft_dispatched,
+                        chunk.source,
+                        SampleClock::samples_to_ms(state.start_sample),
+                        SampleClock::samples_to_ms(end_sample),
+                    );
                     state.reset();
                 }
             } else if has_draft_asr {
@@ -957,9 +1049,10 @@ impl BabelPipeline {
                     };
                 if effective_draft_interval > 0
                     && chunk_end.saturating_sub(state.last_draft_sample) >= effective_draft_interval
-                    && state.buffer.len() >= (TARGET_SAMPLE_RATE as usize * 35 / 100)
+                    && state.buffer.len() >= (TARGET_SAMPLE_RATE as usize * 48 / 100)
                 {
                     state.last_draft_sample = chunk_end;
+                    state.draft_dispatched = true;
                     draft_asr_mailbox.push(DraftAsrJob {
                         session_id: session_id.clone(),
                         segment_id: state.segment_id,
@@ -1005,6 +1098,9 @@ impl BabelPipeline {
     fn run_draft_asr_loop(
         mailbox: Arc<LatestDraftAsrMailbox>,
         stop_flag: Arc<AtomicBool>,
+        suppress_sv_draft: Arc<AtomicBool>,
+        hotword_presets: Arc<Vec<String>>,
+        shared_recent_context: Arc<RwLock<HashMap<AudioSourceKind, Vec<String>>>>,
         target_lang: Arc<RwLock<String>>,
         fast_asr: Arc<dyn AsrRecognizer>,
         finalized_segments: Arc<RwLock<HashSet<u64>>>,
@@ -1026,6 +1122,11 @@ impl BabelPipeline {
             if stop_flag.load(Ordering::Relaxed) {
                 break;
             }
+            // Skip SenseVoice drafts while stream is detected as Russian (or unsupported by SenseVoice)
+            // so it never flashes fake Japanese/Chinese drafts over Russian audio!
+            if suppress_sv_draft.load(Ordering::Relaxed) {
+                continue;
+            }
             if job.created_at.elapsed() > Duration::from_millis(1200)
                 || finalized_segments.read().contains(&job.segment_id)
             {
@@ -1040,14 +1141,28 @@ impl BabelPipeline {
             {
                 continue;
             }
-            let trimmed = res.text.trim();
+            let recent_ctx = shared_recent_context
+                .read()
+                .get(&job.source)
+                .cloned()
+                .unwrap_or_default();
+            let cleaned_draft = crate::hotwords::repair_domain_asr_typos(
+                &strip_whisper_stage_tags(res.text.trim()),
+                &recent_ctx,
+                &hotword_presets,
+            );
+            let trimmed = cleaned_draft.as_str();
             if !has_word_chars(trimmed)
                 || is_whisper_hallucination(trimmed)
                 || is_degenerate_asr_noise(trimmed, audio_ms as u64)
+                || has_asr_repetition_loop(trimmed)
             {
                 continue;
             }
 
+            if finalized_segments.read().contains(&job.segment_id) {
+                continue;
+            }
             {
                 let mut map = latest_draft_text.write();
                 map.insert(job.segment_id, (trimmed.to_string(), res.detected_lang.clone()));
@@ -1058,11 +1173,17 @@ impl BabelPipeline {
             }
 
             let lang_now = target_lang.read().clone();
-            let existing_tr = live_draft_translations
-                .read()
-                .get(&job.segment_id)
-                .map(|d| d.translated_text.clone())
-                .unwrap_or_default();
+            let skip_tr = should_skip_translation(trimmed, &res.detected_lang, &lang_now);
+            let existing_tr = if skip_tr {
+                live_draft_translations.write().remove(&job.segment_id);
+                String::new()
+            } else {
+                live_draft_translations
+                    .read()
+                    .get(&job.segment_id)
+                    .map(|d| d.translated_text.clone())
+                    .unwrap_or_default()
+            };
             let seg = SubtitleSegment {
                 id: job.segment_id,
                 session_id: job.session_id.clone(),
@@ -1082,7 +1203,7 @@ impl BabelPipeline {
             let _ = event_tx.try_send(SubtitleEvent::SegmentUpdated(seg));
 
             if (!is_cloud_mt || mt_pending.load(Ordering::Acquire) < 3)
-                && !should_skip_translation(trimmed, &res.detected_lang, &lang_now)
+                && !skip_tr
                 && is_ready_for_draft_translation(trimmed)
             {
                 let cur_chars = trimmed.chars().count();
@@ -1104,7 +1225,7 @@ impl BabelPipeline {
                     }
                     _ => true,
                 };
-                if should_dispatch {
+                if should_dispatch && !finalized_segments.read().contains(&job.segment_id) {
                     last_draft_mt_by_source.insert(
                         job.source,
                         (job.segment_id, job.chunk_end_sample, cur_chars),
@@ -1140,6 +1261,8 @@ impl BabelPipeline {
         metrics: Arc<SessionMetrics>,
         is_cloud_asr: bool,
         explicit_non_zh: bool,
+        suppress_sv_draft: Arc<AtomicBool>,
+        hotword_presets: Arc<Vec<String>>,
         target_lang: Arc<RwLock<String>>,
         draft_asr: Option<Arc<dyn AsrRecognizer>>,
         final_asr: Arc<dyn AsrRecognizer>,
@@ -1157,77 +1280,138 @@ impl BabelPipeline {
         recent_context_by_source.insert(AudioSourceKind::System, VecDeque::with_capacity(4));
         recent_context_by_source.insert(AudioSourceKind::Microphone, VecDeque::with_capacity(4));
         let mut last_lang_by_source: HashMap<AudioSourceKind, String> = HashMap::new();
+        let mut last_short_text_by_source: HashMap<AudioSourceKind, (String, u32)> = HashMap::new();
 
         while let Ok(mut job) = refine_rx.recv() {
             if stop_flag.load(Ordering::Relaxed) {
                 break;
             }
 
+            let sv_suppressed = suppress_sv_draft.load(Ordering::Relaxed);
+
             // Harvest latest live Draft from Thread 6 (`babel-draft-asr-worker`), and in
             // local hybrid mode run a fast full-clause SenseVoice pass RIGHT ON THREAD 2
             // (never blocking Thread 1!) so Chinese ITN digits get the complete clause.
-            if job.draft_fallback.is_none() {
-                job.draft_fallback = latest_draft_text.write().remove(&job.segment_id);
-            }
-            if !is_cloud_asr && !job.draft_is_full_clause {
-                if let Some(fast_asr) = &draft_asr {
-                    if let Ok(res) = fast_asr.transcribe(&job.samples_16k) {
-                        let trimmed = res.text.trim();
-                        if has_word_chars(trimmed) && !is_whisper_hallucination(trimmed) {
-                            job.draft_fallback = Some((trimmed.to_string(), res.detected_lang));
-                            job.draft_is_full_clause = true;
+            // Skip SenseVoice completely when stream is Russian (`sv_suppressed == true`) so
+            // SenseVoice NEVER hallucinates Japanese/Chinese drafts over Russian audio!
+            if !sv_suppressed {
+                if job.draft_fallback.is_none() {
+                    job.draft_fallback = latest_draft_text.write().remove(&job.segment_id);
+                }
+                if !is_cloud_asr && !job.draft_is_full_clause {
+                    if let Some(fast_asr) = &draft_asr {
+                        if let Ok(res) = fast_asr.transcribe(&job.samples_16k) {
+                            let trimmed = res.text.trim();
+                            if has_word_chars(trimmed) && !is_whisper_hallucination(trimmed) {
+                                job.draft_fallback = Some((trimmed.to_string(), res.detected_lang));
+                                job.draft_is_full_clause = true;
+                            }
                         }
                     }
                 }
+            } else {
+                latest_draft_text.write().remove(&job.segment_id);
+                job.draft_fallback = None;
+                job.draft_is_full_clause = false;
             }
 
+            let prev_lang = last_lang_by_source.get(&job.source).map(String::as_str);
             let ctx_queue = recent_context_by_source.get_mut(&job.source).unwrap();
             let context_hint: Option<String> = if ctx_queue.is_empty() {
                 None
             } else {
                 // Feed last ~110 chars of finalized speech into Whisper's prompt attention
-                // so names, domain terms, and continuation grammar stay coherent!
-                let joined = ctx_queue.iter().cloned().collect::<Vec<_>>().join(" ");
-                let tail: String = joined
-                    .chars()
-                    .rev()
-                    .take(110)
-                    .collect::<Vec<_>>()
-                    .into_iter()
-                    .rev()
-                    .collect();
-                Some(tail)
+                // so names, domain terms, and continuation grammar stay coherent.
+                // When active stream is Russian, NEVER feed stray CJK/Japanese lines back into
+                // Whisper's prompt (breaks Russian->Japanese snowball loops!).
+                let filtered_ctx: Vec<String> = if prev_lang == Some("ru") || sv_suppressed {
+                    ctx_queue
+                        .iter()
+                        .filter(|line| {
+                            !line.chars().any(|c| {
+                                ('\u{3040}'..='\u{30FF}').contains(&c)
+                                    || ('\u{FF65}'..='\u{FF9F}').contains(&c)
+                                    || ('\u{4E00}'..='\u{9FFF}').contains(&c)
+                                    || ('\u{AC00}'..='\u{D7AF}').contains(&c)
+                            })
+                        })
+                        .cloned()
+                        .collect()
+                } else {
+                    ctx_queue.iter().cloned().collect()
+                };
+                if filtered_ctx.is_empty() {
+                    None
+                } else {
+                    let joined = filtered_ctx.join(" ");
+                    let tail: String = joined
+                        .chars()
+                        .rev()
+                        .take(110)
+                        .collect::<Vec<_>>()
+                        .into_iter()
+                        .rev()
+                        .collect();
+                    Some(tail)
+                }
             };
 
             // Two-Pass Language Consensus:
-            // If Pass-1 (SenseVoice) confidently detected Chinese (with >=2 CJK chars) AND
-            // either the segment is short (<2.2s) or the previous sentence was also Chinese,
-            // hint `zh` to Pass-2 Whisper so English hotwords never pull Chinese speech into English.
-            // (Whisper in `zh` mode still preserves embedded English terms like Twitch/Docker/ETF!)
-            let prev_lang = last_lang_by_source.get(&job.source).map(String::as_str);
-            let lang_hint: Option<&str> = match &job.draft_fallback {
-                Some((draft_text, draft_lang)) => {
-                    let has_kana_or_hangul = draft_text.chars().any(|c| {
-                        ('\u{3040}'..='\u{30FF}').contains(&c)
-                            || ('\u{FF65}'..='\u{FF9F}').contains(&c)
-                            || ('\u{AC00}'..='\u{D7AF}').contains(&c)
-                    });
-                    let cjk_count = draft_text
-                        .chars()
-                        .filter(|c| ('\u{4E00}'..='\u{9FFF}').contains(c))
-                        .count();
-                    let dur_ms = job.end_ms.saturating_sub(job.start_ms);
-                    if !has_kana_or_hangul
-                        && draft_lang.eq_ignore_ascii_case("zh")
-                        && cjk_count >= 2
-                        && (dur_ms <= 2_400 || prev_lang == Some("zh"))
-                    {
-                        Some("zh")
-                    } else {
-                        None
+            // 1) If stream is already recognized as Russian (`prev_lang == Some("ru")`), lock short
+            //    utterances (<= 3.2s, e.g. rapid CS2 callouts "Банан!", "Мид!", "Авик!") to `ru`
+            //    so Whisper-Small NEVER flips short Russian bursts into Japanese (`ja`), while
+            //    longer clauses (> 3.2s) still auto-detect cleanly if the user switches streams!
+            // 2) If Pass-1 (SenseVoice) confidently detected Chinese / English / Japanese matching
+            //    the ongoing stream or a short clip, hint that language to Pass-2 Whisper so
+            //    Whisper-Small NEVER randomly flips English -> Malay (`ms`) / German / Portuguese
+            //    or Chinese -> English!
+            let dur_ms = job.end_ms.saturating_sub(job.start_ms);
+            let lang_hint: Option<&str> = if prev_lang == Some("ru") && dur_ms <= 3_200 {
+                Some("ru")
+            } else {
+                match &job.draft_fallback {
+                    Some((draft_text, draft_lang)) => {
+                        let has_kana = draft_text.chars().any(|c| {
+                            ('\u{3040}'..='\u{30FF}').contains(&c)
+                                || ('\u{FF65}'..='\u{FF9F}').contains(&c)
+                        });
+                        let has_hangul = draft_text
+                            .chars()
+                            .any(|c| ('\u{AC00}'..='\u{D7AF}').contains(&c));
+                        let cjk_count = draft_text
+                            .chars()
+                            .filter(|c| ('\u{4E00}'..='\u{9FFF}').contains(c))
+                            .count();
+                        let latin_count = draft_text
+                            .chars()
+                            .filter(|c| c.is_ascii_alphabetic())
+                            .count();
+                        if !has_kana
+                            && !has_hangul
+                            && draft_lang.eq_ignore_ascii_case("zh")
+                            && cjk_count >= 2
+                            && (dur_ms <= 2_400 || prev_lang == Some("zh"))
+                        {
+                            Some("zh")
+                        } else if !has_kana
+                            && !has_hangul
+                            && cjk_count == 0
+                            && draft_lang.eq_ignore_ascii_case("en")
+                            && latin_count >= 6
+                            && (prev_lang == Some("en") || dur_ms <= 2_800)
+                        {
+                            Some("en")
+                        } else if has_kana
+                            && draft_lang.eq_ignore_ascii_case("ja")
+                            && (prev_lang == Some("ja") || dur_ms <= 2_400)
+                        {
+                            Some("ja")
+                        } else {
+                            None
+                        }
                     }
+                    None => None,
                 }
-                None => None,
             };
 
             let draft_text_snapshot = job.draft_fallback.as_ref().map(|(t, _)| t.clone());
@@ -1238,10 +1422,11 @@ impl BabelPipeline {
             // (e.g. "4090的4倍多", "1599美元", "6800美元", "512", "568", "65504", "3.5%") and
             // Chinese technical homophones ("矩阵乘法", "出厂屏蔽", "累加"), while avoiding
             // Whisper's digit hallucinations ("4倍多"->"400多", "510"->"510万元", "RTX6000"->"RTX60").
-            // Meanwhile ALL English / Japanese / Korean / European clauses still route to Pass-2
-            // Whisper Metal for top-tier accuracy!
+            // Meanwhile ALL English / Japanese / Korean / Russian / European clauses still route
+            // to Pass-2 Whisper Metal for top-tier accuracy!
             let use_local_sensevoice_zh = !is_cloud_asr
                 && !explicit_non_zh
+                && !sv_suppressed
                 && job.draft_is_full_clause
                 && matches!(
                     &job.draft_fallback,
@@ -1284,8 +1469,8 @@ impl BabelPipeline {
             } else {
                 "local_pass2"
             };
-            let asr_out = if use_local_sensevoice_zh || cloud_asr_congested_bypass {
-                job.draft_fallback.map(|(text, lang)| crate::traits::AsrResult {
+            let mut asr_out = if use_local_sensevoice_zh || cloud_asr_congested_bypass {
+                job.draft_fallback.clone().map(|(text, lang)| crate::traits::AsrResult {
                     text,
                     detected_lang: lang,
                 })
@@ -1326,30 +1511,174 @@ impl BabelPipeline {
                             Some(res)
                         }
                     }
-                    _ => job.draft_fallback.map(|(text, lang)| crate::traits::AsrResult {
+                    _ => job.draft_fallback.clone().map(|(text, lang)| crate::traits::AsrResult {
                         text,
                         detected_lang: lang,
                     }),
                 }
             };
+
+            // Self-Healing Whisper Prompt-Loop & Exotic-Language Flip Recovery:
+            // 1) If local Whisper output a greedy repetition attractor (e.g. "yash yash",
+            //    "- 再次. - 再次.", "- Vá pra que vai? - Vá pra que vai."), flush `ctx_queue`
+            //    immediately and re-decode ONCE with empty `context_hint = None`!
+            // 2) If local Whisper in `auto` mode suddenly flipped to an exotic language (e.g.
+            //    Malay `ms` / German `de` / Portuguese `pt` / Turkish `tr`) in the middle of an
+            //    active core stream (`en`/`zh`/`ja`/`ko`/`ru`), flush `ctx_queue` and re-decode
+            //    ONCE locked to the active core language!
+            if !is_cloud_asr && !use_local_sensevoice_zh {
+                if let Some(ref candidate) = asr_out {
+                    let cand_text = candidate.text.trim();
+                    let loop_hit = has_asr_repetition_loop(cand_text);
+                    let draft_core_lang = job
+                        .draft_fallback
+                        .as_ref()
+                        .map(|(_, l)| l.as_str())
+                        .filter(|l| is_core_asr_lang(l));
+                    let prev_core_lang = prev_lang.filter(|l| is_core_asr_lang(l));
+                    let exotic_flip = is_exotic_whisper_lang(&candidate.detected_lang)
+                        && (prev_core_lang.is_some() || draft_core_lang.is_some());
+                    if loop_hit || exotic_flip {
+                        let retry_lang = if exotic_flip {
+                            prev_core_lang.or(draft_core_lang)
+                        } else {
+                            lang_hint.or(prev_core_lang)
+                        };
+                        warn!(
+                            "[ASR_RECOVERY] seg=#{} reason={} lang={} -> clearing ctx & retrying with lang={:?} raw={:?}",
+                            job.segment_id,
+                            if loop_hit { "repetition_loop" } else { "exotic_lang_flip" },
+                            candidate.detected_lang,
+                            retry_lang,
+                            cand_text.chars().take(48).collect::<String>()
+                        );
+                        ctx_queue.clear();
+                        shared_recent_context.write().insert(job.source, Vec::new());
+                        refine_busy.store(true, Ordering::Release);
+                        let retry_res = final_asr.transcribe_with_context(
+                            &job.samples_16k,
+                            None,
+                            retry_lang,
+                        );
+                        refine_busy.store(false, Ordering::Release);
+                        match retry_res {
+                            Ok(fresh) if !fresh.text.trim().is_empty() && !has_asr_repetition_loop(fresh.text.trim()) => {
+                                asr_out = Some(fresh);
+                            }
+                            _ if loop_hit => {
+                                // Still looping even with clean prompt -> drop hallucination!
+                                asr_out = None;
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+            }
+
             let asr_ms = t_asr.elapsed().as_millis() as u64;
             let audio_ms = job.samples_16k.len() * 1000 / (TARGET_SAMPLE_RATE as usize);
             metrics.asr_count.fetch_add(1, Ordering::Relaxed);
             metrics.asr_total_ms.fetch_add(asr_ms, Ordering::Relaxed);
 
+            // Helper closure: when Pass-2 drops a noisy/hallucinated segment, finalize it and
+            // tell UI to clear any previously flashed Pass-1 draft so no ghost draft sticks!
+            let clear_ghost_draft = |had_draft: bool| {
+                finalized_segments.write().insert(job.segment_id);
+                live_draft_translations.write().remove(&job.segment_id);
+                if had_draft {
+                    let _ = event_tx.try_send(SubtitleEvent::SegmentUpdated(SubtitleSegment {
+                        id: job.segment_id,
+                        session_id: session_id.clone(),
+                        source: job.source,
+                        start_ms: job.start_ms,
+                        end_ms: job.end_ms,
+                        detected_lang: String::new(),
+                        target_lang: target_lang.read().clone(),
+                        source_text: String::new(),
+                        translated_text: String::new(),
+                        status: SubtitleStatus::Final,
+                        prev_source_text: None,
+                        prev_translated_text: None,
+                        revision_count: 0,
+                        revision_kind: RevisionKind::None,
+                    }));
+                }
+            };
+
             let Some(res) = asr_out else {
+                clear_ghost_draft(draft_text_snapshot.is_some());
                 continue;
             };
-            let cleaned_text = clean_premature_period(res.text.trim(), job.was_forced_split);
+            let stage_stripped = strip_whisper_stage_tags(res.text.trim());
+            let ctx_vec: Vec<String> = ctx_queue.iter().cloned().collect();
+            let repaired_text = crate::hotwords::repair_domain_asr_typos(
+                &stage_stripped,
+                &ctx_vec,
+                &hotword_presets,
+            );
+            let cleaned_text = clean_premature_period(&repaired_text, job.was_forced_split);
             let trimmed = cleaned_text.as_str();
             if !has_word_chars(trimmed)
                 || is_whisper_hallucination(trimmed)
                 || is_degenerate_asr_noise(trimmed, audio_ms as u64)
+                || has_asr_repetition_loop(trimmed)
             {
+                clear_ghost_draft(draft_text_snapshot.is_some());
                 continue;
             }
+
+            // Consecutive stuck short-phrase breaker (e.g. "Twitch." / "yash yash" repeating):
+            let norm_short = trimmed
+                .trim_matches(|c: char| !c.is_alphanumeric())
+                .to_lowercase();
+            let mut suppress_ctx_push = false;
+            if !norm_short.is_empty() && norm_short.chars().count() <= 24 {
+                let entry = last_short_text_by_source
+                    .entry(job.source)
+                    .or_insert_with(|| (String::new(), 0));
+                if entry.0 == norm_short {
+                    entry.1 = entry.1.saturating_add(1);
+                    if entry.1 >= 2 {
+                        // Reset prompt context so Whisper can never self-amplify repeated short words
+                        ctx_queue.clear();
+                        shared_recent_context.write().insert(job.source, Vec::new());
+                        suppress_ctx_push = true;
+                    }
+                    if entry.1 >= 3 {
+                        warn!("[ASR_STUCK_DROP] seg=#{} dropped stuck 3x repeat {:?}", job.segment_id, trimmed);
+                        clear_ghost_draft(draft_text_snapshot.is_some());
+                        continue;
+                    }
+                } else {
+                    *entry = (norm_short, 1);
+                }
+            } else {
+                last_short_text_by_source.remove(&job.source);
+            }
             if !res.detected_lang.is_empty() && res.detected_lang != "auto" {
-                last_lang_by_source.insert(job.source, res.detected_lang.clone());
+                let cyrillic_count = trimmed
+                    .chars()
+                    .filter(|c| ('\u{0400}'..='\u{04FF}').contains(c))
+                    .count();
+                let effective_detected = if cyrillic_count >= 3 {
+                    "ru".to_string()
+                } else {
+                    res.detected_lang.clone()
+                };
+                if effective_detected.eq_ignore_ascii_case("ru") {
+                    if !suppress_sv_draft.swap(true, Ordering::Relaxed) {
+                        info!("[LANG_LOCK] Detected Russian stream on {:?}; auto-suppressing Pass-1 SenseVoice drafts to prevent Russian->Japanese hallucinations", job.source);
+                    }
+                } else if !explicit_non_zh
+                    && matches!(
+                        effective_detected.as_str(),
+                        "zh" | "en" | "ja" | "ko" | "yue"
+                    )
+                    && audio_ms >= 2_500
+                {
+                    suppress_sv_draft.store(false, Ordering::Relaxed);
+                }
+                last_lang_by_source.insert(job.source, effective_detected);
             }
 
             // Layer 2 text-level echo deduplication: drop speaker bleed picked up by mic.
@@ -1357,6 +1686,7 @@ impl BabelPipeline {
                 aec.record_system_text(job.end_ms, trimmed);
             } else if aec.is_mic_text_echo(job.end_ms, trimmed) {
                 info!("AEC text-dedup dropped mic speaker bleed: '{trimmed}'");
+                clear_ghost_draft(draft_text_snapshot.is_some());
                 continue;
             }
 
@@ -1427,13 +1757,18 @@ impl BabelPipeline {
             }
 
             let mt_ctx: Vec<String> = ctx_queue.iter().cloned().collect();
-            ctx_queue.push_back(trimmed.to_string());
-            if ctx_queue.len() > 2 {
-                ctx_queue.pop_front();
+            if !suppress_ctx_push
+                && !is_exotic_whisper_lang(&seg.detected_lang)
+                && !is_trivial_backchannel(trimmed)
+            {
+                ctx_queue.push_back(trimmed.to_string());
+                if ctx_queue.len() > 2 {
+                    ctx_queue.pop_front();
+                }
+                shared_recent_context
+                    .write()
+                    .insert(job.source, ctx_queue.iter().cloned().collect());
             }
-            shared_recent_context
-                .write()
-                .insert(job.source, ctx_queue.iter().cloned().collect());
 
             let preview: String = trimmed.chars().take(48).collect();
             info!(
@@ -2043,7 +2378,7 @@ fn is_ready_for_draft_translation(text: &str) -> bool {
     }
     let non_space = trimmed.chars().filter(|c| !c.is_whitespace()).count();
     let word_count = trimmed.split_whitespace().count();
-    (non_space >= 5 && word_count >= 2) || non_space >= 7
+    (non_space >= 6 && word_count >= 2) || non_space >= 15
 }
 
 /// Returns true when two strings differ beyond trivial case/punctuation/whitespace tweaks.
@@ -2161,7 +2496,7 @@ fn clean_premature_period(text: &str, was_forced_split: bool) -> String {
 /// If the energy valley is already quiet (RMS < 0.010), splits cleanly with zero overlap;
 /// otherwise carries `overlap_samples` so mid-word syllables heal seamlessly.
 fn split_at_energy_dip(buf: &[f32], overlap_samples: usize) -> (Vec<f32>, Vec<f32>) {
-    let search_tail = ((TARGET_SAMPLE_RATE as usize) * 18 / 10).min(buf.len() / 3); // up to 1800 ms
+    let search_tail = ((TARGET_SAMPLE_RATE as usize) * 85 / 100).min(buf.len() / 4); // up to 850 ms
     let win = (TARGET_SAMPLE_RATE as usize) / 20; // 50 ms = 800 samples
     if search_tail <= win * 2 {
         let ov = overlap_samples.min(buf.len());
@@ -2201,8 +2536,22 @@ mod tests {
     fn draft_mt_gating_and_mailbox_coalescing() {
         assert!(!is_ready_for_draft_translation("The"));
         assert!(!is_ready_for_draft_translation("Here."));
+        assert!(!is_ready_for_draft_translation("Anthropic"));
+        assert!(!is_ready_for_draft_translation("anthropropic"));
+        assert!(!is_ready_for_draft_translation("DeepSeek"));
+        assert!(!is_ready_for_draft_translation("METR"));
+        assert!(is_ready_for_draft_translation("Hello world"));
         assert!(is_ready_for_draft_translation("Before 2070 BC"));
         assert!(is_ready_for_draft_translation("英伟达游戏显卡"));
+
+        // Verify forced-split energy dip search never yanks > 950 ms backwards
+        let full_6s = vec![0.05_f32; TARGET_SAMPLE_RATE as usize * 6];
+        let (_commit, carry) = split_at_energy_dip(&full_6s, FORCED_SPLIT_OVERLAP_SAMPLES);
+        assert!(
+            carry.len() <= (TARGET_SAMPLE_RATE as usize) * 95 / 100,
+            "forced split carry_tail must be <= 950 ms, got {} samples",
+            carry.len()
+        );
         assert!(should_skip_translation("你好世界", "zh", "zh"));
         assert!(should_skip_translation("你好世界", "auto", "zh"));
         assert!(!should_skip_translation("Before 2070 BC", "en", "zh"));
@@ -2314,7 +2663,336 @@ mod tests {
         assert!(!is_degenerate_asr_noise("Yeah.", 600));
         assert!(!is_degenerate_asr_noise("Luffy", 900));
         assert!(!is_degenerate_asr_noise("元気ですか?", 1200));
+        // Stage-direction SFX tags stripped cleanly (both standalone and trailing)
+        assert_eq!(strip_whisper_stage_tags("(upbeat music)"), "");
+        assert_eq!(strip_whisper_stage_tags("(audience laughs)"), "");
+        assert_eq!(strip_whisper_stage_tags("(camera clicks)"), "");
+        assert_eq!(
+            strip_whisper_stage_tags("I'm not paying for that. (audience laughs)"),
+            "I'm not paying for that."
+        );
+        // Repetition loops detected cleanly ("yash yash", "- 再次. - 再次.", Portuguese loops)
+        assert!(has_asr_repetition_loop("yash yash"));
+        assert!(has_asr_repetition_loop("yash yash yash"));
+        assert!(has_asr_repetition_loop("- 再次. - 再次.- 再次. - 再次."));
+        assert!(has_asr_repetition_loop("- Vá pra que vai? - Vá pra que vai."));
+        assert!(has_asr_repetition_loop("Yeah, yeah, yeah, yeah, yeah!"));
+        // Genuine natural speech & interjections stay intact!
+        assert!(!has_asr_repetition_loop("No, no!"));
+        assert!(!has_asr_repetition_loop("Один, один."));
+        assert!(!has_asr_repetition_loop("You don't wanna do this, babe. You don't wanna do this, babe. Trust me."));
+        assert!(is_degenerate_asr_noise("R.", 890));
+        assert!(is_degenerate_asr_noise("Twitch.", 1050));
+        assert!(is_exotic_whisper_lang("ms"));
+        assert!(!is_exotic_whisper_lang("en"));
+        assert!(!is_exotic_whisper_lang("ru"));
     }
+
+    struct AmplitudeMockVad;
+
+    impl VadDetector for AmplitudeMockVad {
+        fn speech_probability(&self, samples_16k: &[f32]) -> anyhow::Result<f32> {
+            Ok(if samples_16k.first().copied().unwrap_or(0.0).abs() > 0.0 {
+                0.9
+            } else {
+                0.0
+            })
+        }
+    }
+
+    fn run_synthetic_vad_loop(
+        chunks: Vec<(u64, Vec<f32>)>,
+        has_draft_asr: bool,
+        draft_interval_ms: u64,
+    ) -> (
+        Vec<RefineJob>,
+        Vec<SubtitleEvent>,
+        Arc<RwLock<HashSet<u64>>>,
+        Arc<LatestDraftAsrMailbox>,
+    ) {
+        let vad: Arc<dyn VadDetector> = Arc::new(AmplitudeMockVad);
+        let (audio_tx, audio_rx) = crossbeam_channel::unbounded();
+        for (start_sample, samples) in chunks {
+            audio_tx
+                .send(AudioChunk {
+                    source: AudioSourceKind::Microphone,
+                    samples,
+                    start_sample,
+                })
+                .unwrap();
+        }
+        drop(audio_tx);
+
+        let (refine_tx, refine_rx) = crossbeam_channel::unbounded();
+        let (event_tx, event_rx) = crossbeam_channel::unbounded();
+        let finalized_segments = Arc::new(RwLock::new(HashSet::new()));
+        let latest_draft_text = Arc::new(RwLock::new(HashMap::new()));
+        let live_draft_translations = Arc::new(RwLock::new(HashMap::new()));
+        let target_lang = Arc::new(RwLock::new("zh".to_string()));
+        let draft_asr_mailbox = Arc::new(LatestDraftAsrMailbox::new());
+        let cfg = PipelineConfig {
+            target_lang: "zh".to_string(),
+            endpoint_silence_ms: 420,
+            max_segment_ms: 5000,
+            draft_interval_ms,
+            ..PipelineConfig::default()
+        };
+
+        BabelPipeline::run_vad_draft_loop(
+            "test-vad".to_string(),
+            cfg,
+            audio_rx,
+            Arc::new(AtomicBool::new(false)),
+            Arc::new(AtomicU64::new(1)),
+            Arc::clone(&vad),
+            vad,
+            has_draft_asr,
+            Arc::clone(&draft_asr_mailbox),
+            refine_tx,
+            Arc::clone(&finalized_segments),
+            latest_draft_text,
+            live_draft_translations,
+            target_lang,
+            Arc::new(AtomicUsize::new(0)),
+            Arc::new(SessionMetrics::default()),
+            event_tx,
+        );
+
+        let mut refine_jobs = Vec::new();
+        while let Ok(j) = refine_rx.try_recv() {
+            refine_jobs.push(j);
+        }
+        let mut events = Vec::new();
+        while let Ok(ev) = event_rx.try_recv() {
+            events.push(ev);
+        }
+        (refine_jobs, events, finalized_segments, draft_asr_mailbox)
+    }
+
+    #[test]
+    fn quiet_speech_below_0012_rms_commits_cleanly() {
+        let mut chunks = Vec::new();
+        let mut pos: u64 = 0;
+        let silence_chunk = vec![0.0_f32; 512];
+        let quiet_speech_chunk = vec![0.004_f32; 512];
+
+        for _ in 0..8 {
+            chunks.push((pos, silence_chunk.clone()));
+            pos += 512;
+        }
+        for _ in 0..38 {
+            chunks.push((pos, quiet_speech_chunk.clone()));
+            pos += 512;
+        }
+        for _ in 0..18 {
+            chunks.push((pos, silence_chunk.clone()));
+            pos += 512;
+        }
+
+        let (refine_jobs, _, _, _) = run_synthetic_vad_loop(chunks, false, 0);
+        assert_eq!(
+            refine_jobs.len(),
+            1,
+            "quiet speech below 0.012 RMS should commit as one RefineJob instead of chopping every 420ms, got {} jobs",
+            refine_jobs.len()
+        );
+        assert_eq!(refine_jobs[0].segment_id, 1);
+        assert!(
+            refine_jobs[0].samples_16k.len() >= 16_000,
+            "expected full >=1s speech buffer, got {} samples",
+            refine_jobs[0].samples_16k.len()
+        );
+    }
+
+    #[test]
+    fn discarded_short_vad_blip_clears_flashed_draft() {
+        let mut chunks = Vec::new();
+        let mut pos: u64 = 0;
+        let silence_chunk = vec![0.0_f32; 512];
+        let speech_chunk = vec![0.05_f32; 512];
+
+        // 8 silence chunks (250ms preroll capped at 4000 samples)
+        for _ in 0..8 {
+            chunks.push((pos, silence_chunk.clone()));
+            pos += 512;
+        }
+        // 3 speech chunks (96ms) -> active_ms = 250 + 96 = 346ms (< 350ms threshold)
+        for _ in 0..3 {
+            chunks.push((pos, speech_chunk.clone()));
+            pos += 512;
+        }
+        // 16 trailing silence chunks: buffer crosses 480ms & 260ms draft_interval at chunk 6,
+        // then hits 420ms silence at chunk 14 and discards the short blip.
+        for _ in 0..16 {
+            chunks.push((pos, silence_chunk.clone()));
+            pos += 512;
+        }
+
+        let (refine_jobs, events, finalized, mailbox) =
+            run_synthetic_vad_loop(chunks, true, 260);
+        assert!(
+            refine_jobs.is_empty(),
+            "discarded short blip should never reach Pass-2 ASR, got {} jobs",
+            refine_jobs.len()
+        );
+        assert!(
+            finalized.read().contains(&1),
+            "discarded segment #1 should be marked finalized"
+        );
+        assert!(
+            mailbox.state.lock().0.is_some(),
+            "expected DraftAsrJob to have been dispatched before discard"
+        );
+        assert!(
+            events.iter().any(|ev| matches!(
+                ev,
+                SubtitleEvent::SegmentUpdated(seg)
+                    if seg.id == 1
+                        && seg.status == SubtitleStatus::Final
+                        && seg.source_text.is_empty()
+            )),
+            "expected clearing empty Final SegmentUpdated event for discarded draft seg #1"
+        );
+    }
+}
+
+fn is_core_asr_lang(lang: &str) -> bool {
+    matches!(
+        lang.to_ascii_lowercase().as_str(),
+        "en" | "zh" | "ja" | "ko" | "ru" | "yue"
+    )
+}
+
+fn is_exotic_whisper_lang(lang: &str) -> bool {
+    let l = lang.trim();
+    !l.is_empty() && !l.eq_ignore_ascii_case("auto") && !is_core_asr_lang(l)
+}
+
+/// Returns true for 1-word conversational backchannels ("Yeah.", "Okay.", "Yes.", "嗯。")
+/// that add zero semantic context to Whisper's `initial_prompt` and otherwise bias Whisper
+/// into repeating `"Yeah. Yeah."` on subsequent background noise bursts.
+fn is_trivial_backchannel(text: &str) -> bool {
+    let words: Vec<String> = text
+        .split(|c: char| !c.is_alphanumeric() && c != '\'')
+        .filter(|w| !w.is_empty())
+        .map(|w| w.to_lowercase())
+        .collect();
+    if words.is_empty() || words.len() > 2 {
+        return false;
+    }
+    const BACKCHANNELS: &[&str] = &[
+        "yeah", "yes", "yep", "yup", "no", "nope", "okay", "ok", "right", "sure", "oh", "ah",
+        "uh", "um", "hmm", "hey", "wow", "cool", "nice", "good", "haha", "ha", "嗯", "好",
+        "好的", "对", "是的", "行", "哦", "啊", "はい", "うん", "そう", "да", "нет", "ага",
+    ];
+    words.iter().all(|w| BACKCHANNELS.contains(&w.as_str()))
+}
+
+/// Strips Whisper stage-direction / sound-effect tags like `(upbeat music)`, `(audience laughs)`,
+/// `(camera clicks)`, `(dramatic music)`, `[Growl]` — returning empty string if the entire
+/// utterance was a pure sound-effect caption so it never wastes MT or clutters subtitles.
+fn strip_whisper_stage_tags(text: &str) -> String {
+    let trimmed = text.trim();
+    if trimmed.is_empty() {
+        return String::new();
+    }
+    // Pure parenthetical / bracketed caption (e.g. "(upbeat music)", "(audience laughs)", "[Music]")
+    if (trimmed.starts_with('(') && trimmed.ends_with(')') && trimmed.matches('(').count() == 1)
+        || (trimmed.starts_with('[') && trimmed.ends_with(']') && trimmed.matches('[').count() == 1)
+    {
+        return String::new();
+    }
+    // Remove embedded sound-effect parentheticals/brackets while preserving spoken dialogue
+    let mut out = String::with_capacity(trimmed.len());
+    let chars: Vec<char> = trimmed.chars().collect();
+    let mut i = 0;
+    while i < chars.len() {
+        let open = chars[i];
+        if open == '(' || open == '[' {
+            let close = if open == '(' { ')' } else { ']' };
+            if let Some(rel_end) = chars[i + 1..].iter().position(|&c| c == close) {
+                let inner: String = chars[i + 1..i + 1 + rel_end].iter().collect();
+                let inner_lower = inner.trim().to_lowercase();
+                const SFX_HINTS: &[&str] = &[
+                    "music", "laugh", "applause", "cheer", "click", "growl", "sigh", "cough",
+                    "groan", "chuckle", "snicker", "scream", "gasp", "silence", "blank_audio",
+                    "inaudible", "sound", "noise", "beep", "horn", "gunshot", "explosion",
+                    "clapping", "whistle", "snort", "crying", "sobbing", "yawning", "shouting",
+                    "audience", "crowd", "upbeat", "dramatic", "suspenseful", "singing",
+                ];
+                if SFX_HINTS.iter().any(|kw| inner_lower.contains(kw)) {
+                    i += rel_end + 2;
+                    continue;
+                }
+            }
+        }
+        out.push(open);
+        i += 1;
+    }
+    out.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// Detects greedy Whisper/SenseVoice word- or phrase-repetition hallucination attractors
+/// (e.g. `"yash yash"`, `"- 再次. - 再次.- 再次. - 再次."`, `"- Vá pra que vai? - Vá pra que vai."`).
+fn has_asr_repetition_loop(text: &str) -> bool {
+    let words: Vec<String> = text
+        .split(|c: char| !c.is_alphanumeric() && c != '\'')
+        .filter(|w| !w.is_empty())
+        .map(|w| w.to_lowercase())
+        .collect();
+    let n = words.len();
+    if n < 2 {
+        return false;
+    }
+    // 1) Short 2..=3 word utterance where EVERY token is the same non-interjection word (e.g. "yash yash")
+    if n <= 3 && words.iter().all(|w| w == &words[0]) {
+        const NATURAL_DOUBLES: &[&str] = &[
+            "no", "yes", "yeah", "ok", "okay", "wait", "stop", "go", "hey", "bye", "ha", "oh",
+            "good", "nice", "run", "come", "да", "нет", "один", "уходим", "быстро", "хорошо",
+            "好", "对", "行", "走", "快", "等", "嗯", "啊", "哈哈", "はい", "そう", "うん",
+        ];
+        if n >= 3 || !NATURAL_DOUBLES.contains(&words[0].as_str()) {
+            return true;
+        }
+    }
+    // 2) Single word repeated >= 4 consecutive times (e.g. "Yeah, yeah, yeah, yeah, yeah!")
+    let mut run = 1usize;
+    for i in 1..n {
+        if words[i] == words[i - 1] {
+            run += 1;
+            if run >= 4 {
+                return true;
+            }
+        } else {
+            run = 1;
+        }
+    }
+    // 3) 2..=5 word motif repeated consecutively covering >= 75% of the entire utterance
+    //    (e.g. "- Vá pra que vai? - Vá pra que vai." or "- 再次. - 再次. - 再次.")
+    for motif_len in 1..=5 {
+        if n < motif_len * 2 {
+            continue;
+        }
+        let mut i = 0;
+        while i + motif_len * 2 <= n {
+            let motif = &words[i..i + motif_len];
+            let mut reps = 1usize;
+            while i + (reps + 1) * motif_len <= n
+                && &words[i + reps * motif_len..i + (reps + 1) * motif_len] == motif
+            {
+                reps += 1;
+            }
+            let covered = reps * motif_len;
+            if (motif_len == 1 && reps >= 3 && covered * 4 >= n * 3)
+                || (motif_len >= 2 && reps >= 2 && covered * 4 >= n * 3 && n <= 12)
+                || (motif_len >= 2 && reps >= 3)
+            {
+                return true;
+            }
+            i += 1;
+        }
+    }
+    false
 }
 
 fn compute_rms(samples: &[f32]) -> f32 {
@@ -2374,6 +3052,14 @@ fn is_degenerate_asr_noise(text: &str, audio_ms: u64) -> bool {
         "ah", "eh", "er", "hm", "hmm",
     ];
     if DEGENERATE_EN_NOISE.contains(&core.as_str()) {
+        return true;
+    }
+    // Lone 1-char Latin letter artifact (e.g. "R.", "B.", "S.") on short clicks/bursts
+    if audio_ms < 2500 && core.len() == 1 && core.chars().all(|c| c.is_ascii_alphabetic()) {
+        return true;
+    }
+    // Phantom isolated default hotword echo ("Twitch.") on very short click/silence bursts
+    if audio_ms < 1800 && core == "twitch" {
         return true;
     }
     // Lone 1-char CJK/Hangul/Kana noise artifact on very short bursts (< 2.5s)
