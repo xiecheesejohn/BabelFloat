@@ -204,162 +204,199 @@ class _OppoOverlayCardState extends State<OppoOverlayCard> {
           bottom: BorderSide(color: Colors.white.withValues(alpha: 0.08)),
         ),
       ),
-      child: Row(
-        children: [
-          Container(
-            width: 8,
-            height: 8,
-            decoration: BoxDecoration(
-              shape: BoxShape.circle,
-              color: c.engineRunning
-                  ? (c.paused ? Colors.amber : const Color(0xFF22C55E))
-                  : Colors.white30,
-            ),
-          ),
-          const SizedBox(width: 8),
-          // Active engine badge
-          Container(
-            padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
-            decoration: BoxDecoration(
-              color: engineColor.withValues(alpha: 0.16),
-              borderRadius: BorderRadius.circular(8),
-              border: Border.all(color: engineColor.withValues(alpha: 0.35)),
-            ),
-            child: Text(
-              '${active.badgeLabelFor(c.isEnglish)} · ${active.localizedName(c.isEnglish)}',
-              style: TextStyle(
-                color: engineColor,
-                fontSize: 10.5,
-                fontWeight: FontWeight.w600,
-              ),
-            ),
-          ),
-          const SizedBox(width: 6),
-          _MiniPill(
-            label:
-                '${_langLabel(c.sourceLang, c.isEnglish)} → ${_langLabel(c.targetLang, c.isEnglish)}',
-            icon: Icons.translate_rounded,
-            onTap: () {
-              const langs = ['zh', 'en', 'ja', 'ko'];
-              final next =
-                  langs[(langs.indexOf(c.targetLang) + 1) % langs.length];
-              c.setTargetLang(next);
-            },
-          ),
-          const SizedBox(width: 6),
-          // Adjustable 1–6 context lines popup menu
-          PopupMenuButton<int>(
-            tooltip: c.t('调整悬浮窗显示句数（上下文）', 'Adjust visible context lines'),
-            color: const Color(0xFF1B202A),
-            initialValue: c.subtitleContextLines,
-            onSelected: c.setSubtitleContextLines,
-            itemBuilder: (_) => [
-              for (var n = 1; n <= 6; n++)
-                PopupMenuItem(
-                  value: n,
-                  child: Text(
-                    n == 2
-                        ? c.t('显示 $n 句（推荐）', '$n lines (Recommended)')
-                        : c.t('显示 $n 句', n == 1 ? '1 line' : '$n lines'),
-                    style: TextStyle(
-                      fontSize: 13,
-                      fontWeight: n == c.subtitleContextLines
-                          ? FontWeight.w700
-                          : FontWeight.normal,
-                    ),
-                  ),
-                ),
-            ],
-            child: Container(
-              padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
-              decoration: BoxDecoration(
-                color: Colors.white.withValues(alpha: 0.08),
-                borderRadius: BorderRadius.circular(10),
-              ),
-              child: Row(
-                mainAxisSize: MainAxisSize.min,
+      child: LayoutBuilder(
+        builder: (context, constraints) {
+          final isNarrow = constraints.maxWidth < 460;
+          return Wrap(
+            spacing: 6,
+            runSpacing: 6,
+            alignment: WrapAlignment.spaceBetween,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            children: [
+              Wrap(
+                spacing: 6,
+                runSpacing: 4,
+                crossAxisAlignment: WrapCrossAlignment.center,
                 children: [
-                  const Icon(Icons.view_agenda_rounded,
-                      size: 12, color: Colors.white70),
-                  const SizedBox(width: 4),
-                  Text(
-                    c.t('${c.subtitleContextLines}句',
-                        '${c.subtitleContextLines}L'),
-                    style: const TextStyle(color: Colors.white, fontSize: 11),
+                  Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Container(
+                        width: 8,
+                        height: 8,
+                        decoration: BoxDecoration(
+                          shape: BoxShape.circle,
+                          color: c.engineRunning
+                              ? (c.paused
+                                  ? Colors.amber
+                                  : const Color(0xFF22C55E))
+                              : Colors.white30,
+                        ),
+                      ),
+                      const SizedBox(width: 7),
+                      ConstrainedBox(
+                        constraints: BoxConstraints(
+                          maxWidth:
+                              isNarrow ? constraints.maxWidth * 0.56 : 240,
+                        ),
+                        child: Container(
+                          padding: const EdgeInsets.symmetric(
+                              horizontal: 7, vertical: 2),
+                          decoration: BoxDecoration(
+                            color: engineColor.withValues(alpha: 0.16),
+                            borderRadius: BorderRadius.circular(8),
+                            border: Border.all(
+                                color: engineColor.withValues(alpha: 0.35)),
+                          ),
+                          child: Text(
+                            '${active.badgeLabelFor(c.isEnglish)} · ${active.localizedName(c.isEnglish)}',
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              color: engineColor,
+                              fontSize: 10.5,
+                              fontWeight: FontWeight.w600,
+                            ),
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                  _MiniPill(
+                    label:
+                        '${_langLabel(c.sourceLang, c.isEnglish)} → ${_langLabel(c.targetLang, c.isEnglish)}',
+                    icon: Icons.translate_rounded,
+                    onTap: () {
+                      const langs = ['zh', 'en', 'ja', 'ko'];
+                      final next = langs[
+                          (langs.indexOf(c.targetLang) + 1) % langs.length];
+                      c.setTargetLang(next);
+                    },
+                  ),
+                  PopupMenuButton<int>(
+                    tooltip: c.t(
+                        '调整悬浮窗显示句数（上下文）', 'Adjust visible context lines'),
+                    color: const Color(0xFF1B202A),
+                    initialValue: c.subtitleContextLines,
+                    onSelected: c.setSubtitleContextLines,
+                    itemBuilder: (_) => [
+                      for (var n = 1; n <= 6; n++)
+                        PopupMenuItem(
+                          value: n,
+                          child: Text(
+                            n == 2
+                                ? c.t('显示 $n 句（推荐）', '$n lines (Recommended)')
+                                : c.t(
+                                    '显示 $n 句', n == 1 ? '1 line' : '$n lines'),
+                            style: TextStyle(
+                              fontSize: 13,
+                              fontWeight: n == c.subtitleContextLines
+                                  ? FontWeight.w700
+                                  : FontWeight.normal,
+                            ),
+                          ),
+                        ),
+                    ],
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(
+                          horizontal: 7, vertical: 3),
+                      decoration: BoxDecoration(
+                        color: Colors.white.withValues(alpha: 0.08),
+                        borderRadius: BorderRadius.circular(10),
+                      ),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          const Icon(Icons.view_agenda_rounded,
+                              size: 12, color: Colors.white70),
+                          const SizedBox(width: 4),
+                          Text(
+                            c.t('${c.subtitleContextLines}句',
+                                '${c.subtitleContextLines}L'),
+                            style: const TextStyle(
+                                color: Colors.white, fontSize: 11),
+                          ),
+                        ],
+                      ),
+                    ),
                   ),
                 ],
               ),
-            ),
-          ),
-          const Spacer(),
-          _MiniIconButton(
-            tooltip: c.showOriginal
-                ? c.t('隐藏原文（仅译文）', 'Hide original (translation only)')
-                : c.t('显示双语', 'Show bilingual'),
-            icon: c.showOriginal
-                ? Icons.subtitles_rounded
-                : Icons.subtitles_off_rounded,
-            active: c.showOriginal,
-            onTap: c.toggleShowOriginal,
-          ),
-          if (!Platform.isAndroid)
-            _MiniIconButton(
-              tooltip: c.standaloneOverlayMode
-                  ? c.t('返回完整主窗口', 'Return to main window')
-                  : c.t('切换为置顶悬浮字幕条', 'Switch to floating overlay bar'),
-              icon: c.standaloneOverlayMode
-                  ? Icons.open_in_full_rounded
-                  : Icons.picture_in_picture_alt_rounded,
-              active: c.standaloneOverlayMode,
-              onTap: c.toggleStandaloneOverlayMode,
-            )
-          else
-            _MiniIconButton(
-              tooltip: c.androidOverlayRunning
-                  ? c.t('关闭全局悬浮窗', 'Close global floating overlay')
-                  : c.t('开启全局悬浮窗', 'Open global floating overlay'),
-              icon: Icons.picture_in_picture_alt_rounded,
-              active: c.androidOverlayRunning,
-              onTap: c.toggleAndroidFloatingOverlay,
-            ),
-          if (!Platform.isAndroid)
-            _MiniIconButton(
-              tooltip: c.overlayLocked
-                  ? c.t('解除鼠标穿透锁定', 'Unlock click-through')
-                  : c.t('开启鼠标穿透（观影/游戏防误触）', 'Enable click-through lock'),
-              icon: c.overlayLocked
-                  ? Icons.lock_rounded
-                  : Icons.lock_open_rounded,
-              active: c.overlayLocked,
-              onTap: c.toggleOverlayLock,
-            ),
-          _MiniIconButton(
-            tooltip: c.overlayExpanded
-                ? c.t('收起历史列表', 'Collapse history')
-                : c.t('展开历史记录与导出', 'Expand history & export'),
-            icon: c.overlayExpanded
-                ? Icons.keyboard_arrow_up_rounded
-                : Icons.keyboard_arrow_down_rounded,
-            active: c.overlayExpanded,
-            onTap: c.toggleExpanded,
-          ),
-          _MiniIconButton(
-            tooltip: c.engineRunning
-                ? (c.paused ? c.t('继续识别', 'Resume') : c.t('暂停识别', 'Pause'))
-                : c.t('开始识别', 'Start'),
-            icon: c.engineRunning
-                ? (c.paused ? Icons.play_arrow_rounded : Icons.pause_rounded)
-                : Icons.play_arrow_rounded,
-            active: c.engineRunning && !c.paused,
-            onTap: () {
-              if (c.engineRunning) {
-                c.togglePause();
-              } else {
-                c.startCapture();
-              }
-            },
-          ),
-        ],
+              Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  _MiniIconButton(
+                    tooltip: c.showOriginal
+                        ? c.t('隐藏原文（仅译文）', 'Hide original (translation only)')
+                        : c.t('显示双语', 'Show bilingual'),
+                    icon: c.showOriginal
+                        ? Icons.subtitles_rounded
+                        : Icons.subtitles_off_rounded,
+                    active: c.showOriginal,
+                    onTap: c.toggleShowOriginal,
+                  ),
+                  if (!Platform.isAndroid)
+                    _MiniIconButton(
+                      tooltip: c.standaloneOverlayMode
+                          ? c.t('返回完整主窗口', 'Return to main window')
+                          : c.t('切换为置顶悬浮字幕条', 'Switch to floating overlay bar'),
+                      icon: c.standaloneOverlayMode
+                          ? Icons.open_in_full_rounded
+                          : Icons.picture_in_picture_alt_rounded,
+                      active: c.standaloneOverlayMode,
+                      onTap: c.toggleStandaloneOverlayMode,
+                    )
+                  else
+                    _MiniIconButton(
+                      tooltip: c.androidOverlayRunning
+                          ? c.t('关闭全局悬浮窗', 'Close global floating overlay')
+                          : c.t('开启全局悬浮窗', 'Open global floating overlay'),
+                      icon: Icons.picture_in_picture_alt_rounded,
+                      active: c.androidOverlayRunning,
+                      onTap: c.toggleAndroidFloatingOverlay,
+                    ),
+                  if (!Platform.isAndroid)
+                    _MiniIconButton(
+                      tooltip: c.overlayLocked
+                          ? c.t('解除鼠标穿透锁定', 'Unlock click-through')
+                          : c.t('开启鼠标穿透（观影/游戏防误触）', 'Enable click-through lock'),
+                      icon: c.overlayLocked
+                          ? Icons.lock_rounded
+                          : Icons.lock_open_rounded,
+                      active: c.overlayLocked,
+                      onTap: c.toggleOverlayLock,
+                    ),
+                  _MiniIconButton(
+                    tooltip: c.overlayExpanded
+                        ? c.t('收起历史列表', 'Collapse history')
+                        : c.t('展开历史记录与导出', 'Expand history & export'),
+                    icon: c.overlayExpanded
+                        ? Icons.keyboard_arrow_up_rounded
+                        : Icons.keyboard_arrow_down_rounded,
+                    active: c.overlayExpanded,
+                    onTap: c.toggleExpanded,
+                  ),
+                  _MiniIconButton(
+                    tooltip: c.engineRunning
+                        ? (c.paused ? c.t('继续识别', 'Resume') : c.t('暂停识别', 'Pause'))
+                        : c.t('开始识别', 'Start'),
+                    icon: c.engineRunning
+                        ? (c.paused ? Icons.play_arrow_rounded : Icons.pause_rounded)
+                        : Icons.play_arrow_rounded,
+                    active: c.engineRunning && !c.paused,
+                    onTap: () {
+                      if (c.engineRunning) {
+                        c.togglePause();
+                      } else {
+                        c.startCapture();
+                      }
+                    },
+                  ),
+                ],
+              ),
+            ],
+          );
+        },
       ),
     );
   }
@@ -517,99 +554,114 @@ class _OppoOverlayCardState extends State<OppoOverlayCard> {
   Widget _buildExpandedFooter(BuildContext context, BabelAppController c) {
     final sid = c.activeSessionId;
     return Container(
+      width: double.infinity,
       padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
       decoration: BoxDecoration(
         color: Colors.white.withValues(alpha: 0.04),
         border: Border(
             top: BorderSide(color: Colors.white.withValues(alpha: 0.08))),
       ),
-      child: Row(
+      child: Wrap(
+        spacing: 4,
+        runSpacing: 4,
+        alignment: WrapAlignment.spaceBetween,
+        crossAxisAlignment: WrapCrossAlignment.center,
         children: [
-          TextButton.icon(
-            style: TextButton.styleFrom(
-              foregroundColor: Colors.white70,
-              visualDensity: VisualDensity.compact,
-            ),
-            onPressed: c.liveSegments.isEmpty
-                ? null
-                : () async {
-                    await c.copySegments(c.liveSegments, mode: 'translations');
-                    if (!context.mounted) return;
-                    ScaffoldMessenger.of(context).showSnackBar(
-                      SnackBar(
-                        content:
-                            Text(c.t('已复制全部译文', 'Copied all translations')),
-                      ),
-                    );
-                  },
-            icon: const Icon(Icons.copy_rounded, size: 15),
-            label: Text(c.t('复制译文', 'Copy Trans'),
-                style: const TextStyle(fontSize: 12)),
+          Wrap(
+            spacing: 2,
+            runSpacing: 4,
+            children: [
+              TextButton.icon(
+                style: TextButton.styleFrom(
+                  foregroundColor: Colors.white70,
+                  visualDensity: VisualDensity.compact,
+                ),
+                onPressed: c.liveSegments.isEmpty
+                    ? null
+                    : () async {
+                        await c.copySegments(c.liveSegments, mode: 'translations');
+                        if (!context.mounted) return;
+                        ScaffoldMessenger.of(context).showSnackBar(
+                          SnackBar(
+                            content:
+                                Text(c.t('已复制全部译文', 'Copied all translations')),
+                          ),
+                        );
+                      },
+                icon: const Icon(Icons.copy_rounded, size: 15),
+                label: Text(c.t('复制译文', 'Copy Trans'),
+                    style: const TextStyle(fontSize: 12)),
+              ),
+              TextButton.icon(
+                style: TextButton.styleFrom(
+                  foregroundColor: Colors.white70,
+                  visualDensity: VisualDensity.compact,
+                ),
+                onPressed: c.liveSegments.isEmpty
+                    ? null
+                    : () async {
+                        await c.copySegments(
+                          c.liveSegments,
+                          mode: 'formatted',
+                          format: ExportSubtitleFormat.srt,
+                        );
+                        if (!context.mounted) return;
+                        ScaffoldMessenger.of(context).showSnackBar(
+                          SnackBar(
+                            content: Text(c.t('已复制 SRT 字幕内容', 'Copied SRT text')),
+                          ),
+                        );
+                      },
+                icon: const Icon(Icons.subtitles_outlined, size: 15),
+                label: Text(c.t('复制 SRT', 'Copy SRT'),
+                    style: const TextStyle(fontSize: 12)),
+              ),
+              TextButton.icon(
+                style: TextButton.styleFrom(
+                  foregroundColor: const Color(0xFF38BDF8),
+                  visualDensity: VisualDensity.compact,
+                ),
+                onPressed: sid == null
+                    ? null
+                    : () => c.exportSubtitles(
+                          sessionId: sid,
+                          format: ExportSubtitleFormat.srt,
+                          track: ExportSubtitleTrack.bilingualTranslatedFirst,
+                        ),
+                icon: const Icon(Icons.subtitles_rounded, size: 15),
+                label: Text(c.t('导出 SRT', 'Export SRT'),
+                    style: const TextStyle(fontSize: 12)),
+              ),
+              TextButton.icon(
+                style: TextButton.styleFrom(
+                  foregroundColor: const Color(0xFF34D399),
+                  visualDensity: VisualDensity.compact,
+                ),
+                onPressed: sid == null ? null : () => c.exportRecording(sid),
+                icon: const Icon(Icons.audio_file_rounded, size: 15),
+                label: Text(c.t('导出录音', 'Export WAV'),
+                    style: const TextStyle(fontSize: 12)),
+              ),
+            ],
           ),
-          TextButton.icon(
-            style: TextButton.styleFrom(
-              foregroundColor: Colors.white70,
-              visualDensity: VisualDensity.compact,
-            ),
-            onPressed: c.liveSegments.isEmpty
-                ? null
-                : () async {
-                    await c.copySegments(
-                      c.liveSegments,
-                      mode: 'formatted',
-                      format: ExportSubtitleFormat.srt,
-                    );
-                    if (!context.mounted) return;
-                    ScaffoldMessenger.of(context).showSnackBar(
-                      SnackBar(
-                        content: Text(c.t('已复制 SRT 字幕内容', 'Copied SRT text')),
-                      ),
-                    );
-                  },
-            icon: const Icon(Icons.subtitles_outlined, size: 15),
-            label: Text(c.t('复制 SRT', 'Copy SRT'),
-                style: const TextStyle(fontSize: 12)),
-          ),
-          TextButton.icon(
-            style: TextButton.styleFrom(
-              foregroundColor: const Color(0xFF38BDF8),
-              visualDensity: VisualDensity.compact,
-            ),
-            onPressed: sid == null
-                ? null
-                : () => c.exportSubtitles(
-                      sessionId: sid,
-                      format: ExportSubtitleFormat.srt,
-                      track: ExportSubtitleTrack.bilingualTranslatedFirst,
-                    ),
-            icon: const Icon(Icons.subtitles_rounded, size: 15),
-            label: Text(c.t('导出 SRT', 'Export SRT'),
-                style: const TextStyle(fontSize: 12)),
-          ),
-          TextButton.icon(
-            style: TextButton.styleFrom(
-              foregroundColor: const Color(0xFF34D399),
-              visualDensity: VisualDensity.compact,
-            ),
-            onPressed: sid == null ? null : () => c.exportRecording(sid),
-            icon: const Icon(Icons.audio_file_rounded, size: 15),
-            label: Text(c.t('导出录音', 'Export WAV'),
-                style: const TextStyle(fontSize: 12)),
-          ),
-          const Spacer(),
-          IconButton(
-            tooltip: c.t('减小字号', 'Decrease font size'),
-            visualDensity: VisualDensity.compact,
-            icon: const Icon(Icons.text_decrease_rounded,
-                size: 16, color: Colors.white60),
-            onPressed: () => c.setFontSize(c.fontSize - 1),
-          ),
-          IconButton(
-            tooltip: c.t('增大字号', 'Increase font size'),
-            visualDensity: VisualDensity.compact,
-            icon: const Icon(Icons.text_increase_rounded,
-                size: 16, color: Colors.white60),
-            onPressed: () => c.setFontSize(c.fontSize + 1),
+          Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              IconButton(
+                tooltip: c.t('减小字号', 'Decrease font size'),
+                visualDensity: VisualDensity.compact,
+                icon: const Icon(Icons.text_decrease_rounded,
+                    size: 16, color: Colors.white60),
+                onPressed: () => c.setFontSize(c.fontSize - 1),
+              ),
+              IconButton(
+                tooltip: c.t('增大字号', 'Increase font size'),
+                visualDensity: VisualDensity.compact,
+                icon: const Icon(Icons.text_increase_rounded,
+                    size: 16, color: Colors.white60),
+                onPressed: () => c.setFontSize(c.fontSize + 1),
+              ),
+            ],
           ),
         ],
       ),
@@ -628,6 +680,8 @@ class _OppoOverlayCardState extends State<OppoOverlayCard> {
         return isEn ? 'JA' : '日语';
       case 'ko':
         return isEn ? 'KO' : '韩语';
+      case 'ru':
+        return isEn ? 'RU' : '俄语';
       default:
         return code;
     }

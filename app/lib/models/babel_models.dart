@@ -428,3 +428,34 @@ class SessionInfo {
     return '$m:$s';
   }
 }
+
+class AndroidPermissionsStatus {
+  const AndroidPermissionsStatus({
+    this.microphone = false,
+    this.notifications = false,
+    this.overlay = false,
+    this.batteryOptimizationIgnored = false,
+    this.sdkInt = 34,
+  });
+
+  final bool microphone;
+  final bool notifications;
+  final bool overlay;
+  final bool batteryOptimizationIgnored;
+  final int sdkInt;
+
+  bool get allCoreGranted => microphone && notifications && overlay;
+
+  int get missingCoreCount =>
+      (microphone ? 0 : 1) + (notifications ? 0 : 1) + (overlay ? 0 : 1);
+
+  factory AndroidPermissionsStatus.fromMap(Map<dynamic, dynamic> m) =>
+      AndroidPermissionsStatus(
+        microphone: m['microphone'] as bool? ?? false,
+        notifications: m['notifications'] as bool? ?? true,
+        overlay: m['overlay'] as bool? ?? false,
+        batteryOptimizationIgnored:
+            m['batteryOptimizationIgnored'] as bool? ?? false,
+        sdkInt: (m['sdkInt'] as num?)?.toInt() ?? 34,
+      );
+}

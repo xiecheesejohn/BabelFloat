@@ -1,6 +1,7 @@
 package com.babelfloat.babelfloat
 
 import android.Manifest
+import android.annotation.SuppressLint
 import android.app.Activity
 import android.content.Context
 import android.content.Intent
@@ -8,6 +9,7 @@ import android.content.pm.PackageManager
 import android.media.projection.MediaProjectionManager
 import android.net.Uri
 import android.os.Build
+import android.os.PowerManager
 import android.provider.Settings
 import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
@@ -21,11 +23,14 @@ class MainActivity : FlutterActivity() {
         private const val CHANNEL = "com.babelfloat/native"
         private const val REQ_RECORD_AUDIO = 4101
         private const val REQ_MEDIA_PROJECTION = 4102
+        private const val REQ_STARTUP_PERMS = 4103
+        private const val REQ_SINGLE_PERM = 4104
     }
 
     private var pendingCaptureMode: String = "system_and_microphone"
     private var pendingShowOverlay: Boolean = true
     private var pendingResult: MethodChannel.Result? = null
+    private var pendingPermissionResult: MethodChannel.Result? = null
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
@@ -33,6 +38,126 @@ class MainActivity : FlutterActivity() {
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, CHANNEL)
             .setMethodCallHandler { call, result ->
                 when (call.method) {
+                    "checkAndroidPermissions" -> {
+                        result.success(buildPermissionsMap())
+                    }
+
+                    "requestStartupPermissions" -> {
+                        val missing = ArrayList<String>()
+                        if (ContextCompat.checkSelfPermission(
+                                this,
+                                Manifest.permission.RECORD_AUDIO,
+                            ) != PackageManager.PERMISSION_GRANTED
+                        ) {
+                            missing.add(Manifest.permission.RECORD_AUDIO)
+                        }
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                            ContextCompat.checkSelfPermission(
+                                this,
+                                Manifest.permission.POST_NOTIFICATIONS,
+                            ) != PackageManager.PERMISSION_GRANTED
+                        ) {
+                            missing.add(Manifest.permission.POST_NOTIFICATIONS)
+                        }
+                        if (missing.isEmpty()) {
+                            result.success(buildPermissionsMap())
+                        } else {
+                            pendingPermissionResult = result
+                            ActivityCompat.requestPermissions(
+                                this,
+                                missing.toTypedArray(),
+                                REQ_STARTUP_PERMS,
+                            )
+                        }
+                    }
+
+                    "requestMicrophonePermission" -> {
+                        if (ContextCompat.checkSelfPermission(
+                                this,
+                                Manifest.permission.RECORD_AUDIO,
+                            ) == PackageManager.PERMISSION_GRANTED
+                        ) {
+                            result.success(buildPermissionsMap())
+                        } else {
+                            pendingPermissionResult = result
+                            ActivityCompat.requestPermissions(
+                                this,
+                                arrayOf(Manifest.permission.RECORD_AUDIO),
+                                REQ_SINGLE_PERM,
+                            )
+                        }
+                    }
+
+                    "requestNotificationPermission" -> {
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                            ContextCompat.checkSelfPermission(
+                                this,
+                                Manifest.permission.POST_NOTIFICATIONS,
+                            ) != PackageManager.PERMISSION_GRANTED
+                        ) {
+                            pendingPermissionResult = result
+                            ActivityCompat.requestPermissions(
+                                this,
+                                arrayOf(Manifest.permission.POST_NOTIFICATIONS),
+                                REQ_SINGLE_PERM,
+                            )
+                        } else {
+                            result.success(buildPermissionsMap())
+                        }
+                    }
+
+                    "openNotificationSettings" -> {
+                        openAppNotificationSettings()
+                        result.success(true)
+                    }
+
+                    "requestOverlayPermission" -> {
+                        if (!Settings.canDrawOverlays(this)) {
+                            val intent = Intent(
+                                Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                                Uri.parse("package:$packageName"),
+                            )
+                            startActivity(intent)
+                        }
+                        result.success(Settings.canDrawOverlays(this))
+                    }
+
+                    "requestIgnoreBatteryOptimizations" -> {
+                        requestBatteryOptimizationIgnore()
+                        result.success(true)
+                    }
+
+                    "openAppSettings" -> {
+                        openApplicationDetailsSettings()
+                        result.success(true)
+                    }
+
+                    "startAndroidModelDownload" -> {
+                        val tasksJson = call.argument<String>("tasksJson") ?: "[]"
+                        val isEnglish = call.argument<Boolean>("isEnglish") ?: false
+                        val svc = Intent(this, ModelDownloadService::class.java).apply {
+                            action = ModelDownloadService.ACTION_START_DOWNLOAD
+                            putExtra(ModelDownloadService.EXTRA_TASKS_JSON, tasksJson)
+                            putExtra(ModelDownloadService.EXTRA_IS_ENGLISH, isEnglish)
+                        }
+                        ContextCompat.startForegroundService(this, svc)
+                        result.success(true)
+                    }
+
+                    "cancelAndroidModelDownload" -> {
+                        if (ModelDownloadService.running) {
+                            val svc = Intent(this, ModelDownloadService::class.java).apply {
+                                action = ModelDownloadService.ACTION_CANCEL_DOWNLOAD
+                            }
+                            startService(svc)
+                        }
+                        result.success(true)
+                    }
+
+                    "getAndroidDownloadStatus" -> {
+                        result.success(ModelDownloadService.getStatusMap())
+                    }
+
                     "showFloatingOverlay" -> {
                         if (!Settings.canDrawOverlays(this)) {
                             val intent = Intent(
@@ -88,6 +213,77 @@ class MainActivity : FlutterActivity() {
             }
     }
 
+    private fun buildPermissionsMap(): Map<String, Any> {
+        val mic = ContextCompat.checkSelfPermission(
+            this,
+            Manifest.permission.RECORD_AUDIO,
+        ) == PackageManager.PERMISSION_GRANTED
+        val notifications = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            ContextCompat.checkSelfPermission(
+                this,
+                Manifest.permission.POST_NOTIFICATIONS,
+            ) == PackageManager.PERMISSION_GRANTED
+        } else {
+            true
+        }
+        val overlay = Settings.canDrawOverlays(this)
+        val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
+        val batteryIgnored = pm.isIgnoringBatteryOptimizations(packageName)
+
+        return mapOf(
+            "microphone" to mic,
+            "notifications" to notifications,
+            "overlay" to overlay,
+            "batteryOptimizationIgnored" to batteryIgnored,
+            "sdkInt" to Build.VERSION.SDK_INT,
+        )
+    }
+
+    private fun openAppNotificationSettings() {
+        try {
+            val intent = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).apply {
+                    putExtra(Settings.EXTRA_APP_PACKAGE, packageName)
+                }
+            } else {
+                Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
+                    data = Uri.parse("package:$packageName")
+                }
+            }
+            startActivity(intent)
+        } catch (_: Throwable) {
+            openApplicationDetailsSettings()
+        }
+    }
+
+    @SuppressLint("BatteryLife")
+    private fun requestBatteryOptimizationIgnore() {
+        val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
+        if (pm.isIgnoringBatteryOptimizations(packageName)) return
+        try {
+            val intent = Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS).apply {
+                data = Uri.parse("package:$packageName")
+            }
+            startActivity(intent)
+        } catch (_: Throwable) {
+            try {
+                startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
+            } catch (_: Throwable) {
+                openApplicationDetailsSettings()
+            }
+        }
+    }
+
+    private fun openApplicationDetailsSettings() {
+        try {
+            val intent = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
+                data = Uri.parse("package:$packageName")
+            }
+            startActivity(intent)
+        } catch (_: Throwable) {
+        }
+    }
+
     private fun beginAndroidAudioPermissionFlow() {
         val needsMic = pendingCaptureMode == "microphone_only" ||
             pendingCaptureMode == "system_and_microphone"
@@ -139,8 +335,12 @@ class MainActivity : FlutterActivity() {
         grantResults: IntArray,
     ) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
-        if (requestCode == REQ_RECORD_AUDIO) {
-            continueAfterMicPermission()
+        when (requestCode) {
+            REQ_RECORD_AUDIO -> continueAfterMicPermission()
+            REQ_STARTUP_PERMS, REQ_SINGLE_PERM -> {
+                pendingPermissionResult?.success(buildPermissionsMap())
+                pendingPermissionResult = null
+            }
         }
     }
 

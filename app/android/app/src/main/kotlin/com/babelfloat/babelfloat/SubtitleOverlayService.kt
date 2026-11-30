@@ -342,11 +342,15 @@ class SubtitleOverlayService : Service() {
         val srcTv = TextView(this).apply {
             setTextColor(0xB8FFFFFF.toInt())
             textSize = 13f
+            maxLines = 3
+            ellipsize = android.text.TextUtils.TruncateAt.START
             text = "BabelFloat 实时字幕监听中（拖动可调整位置）..."
         }
         val trTv = TextView(this).apply {
             setTextColor(0xFFFFFFFF.toInt())
             textSize = 15.5f
+            maxLines = 3
+            ellipsize = android.text.TextUtils.TruncateAt.START
             setPadding(0, dp(4f), 0, 0)
             visibility = View.GONE
         }
@@ -356,6 +360,8 @@ class SubtitleOverlayService : Service() {
 
         var startY = 0
         var touchY = 0f
+        val maxY = (resources.displayMetrics.heightPixels - dp(160f)).coerceAtLeast(dp(80f))
+        val minY = dp(24f)
         container.setOnTouchListener { _, event ->
             when (event.action) {
                 MotionEvent.ACTION_DOWN -> {
@@ -364,7 +370,7 @@ class SubtitleOverlayService : Service() {
                     true
                 }
                 MotionEvent.ACTION_MOVE -> {
-                    params.y = (startY - (event.rawY - touchY).toInt()).coerceAtLeast(dp(12f))
+                    params.y = (startY - (event.rawY - touchY).toInt()).coerceIn(minY, maxY)
                     windowManager.updateViewLayout(container, params)
                     true
                 }

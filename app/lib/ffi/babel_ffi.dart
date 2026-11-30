@@ -88,9 +88,13 @@ class BabelFfi {
     }
   }
 
+  static String? lastLoadError;
+
   static BabelFfi? tryLoad() {
+    lastLoadError = null;
     final exeDir = File(Platform.resolvedExecutable).parent.path;
     final candidates = <String>[];
+    final preloadErrors = <String>[];
     if (Platform.isMacOS) {
       candidates.addAll([
         'libbabel_bridge.dylib',
@@ -114,14 +118,31 @@ class BabelFfi {
         '../rust/target/debug/libbabel_bridge.so',
       ]);
     } else if (Platform.isAndroid) {
+      // Preload transitive native libraries so linker namespace lookups resolve reliably.
+      for (final dep in const ['libc++_shared.so', 'libonnxruntime.so', 'libsherpa-onnx-c-api.so']) {
+        try {
+          DynamicLibrary.open(dep);
+        } catch (e) {
+          preloadErrors.add('$dep: $e');
+        }
+      }
       candidates.add('libbabel_bridge.so');
     }
 
+    final errors = <String>[];
     for (final path in candidates) {
       try {
-        return BabelFfi._(DynamicLibrary.open(path));
-      } catch (_) {}
+        final ffi = BabelFfi._(DynamicLibrary.open(path));
+        lastLoadError = null;
+        return ffi;
+      } catch (e) {
+        errors.add('$path: $e');
+      }
     }
+    lastLoadError = [
+      ...errors,
+      if (preloadErrors.isNotEmpty) 'preload: ${preloadErrors.join("; ")}',
+    ].join(' | ');
     return null;
   }
 

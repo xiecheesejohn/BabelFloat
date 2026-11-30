@@ -19,12 +19,17 @@ class BabelAppController extends ChangeNotifier {
 
   BabelFfi? _ffi;
   Timer? _pollTimer;
+  Timer? _downloadPollTimer;
 
   bool initialized = false;
   bool engineRunning = false;
   bool paused = false;
   bool recordAudio = true;
   bool enableAec = true;
+
+  // Android runtime permissions & onboarding state
+  AndroidPermissionsStatus androidPermissions = const AndroidPermissionsStatus();
+  bool androidOnboardingDone = false;
 
   // App UI display language ('zh' | 'en')
   String appLanguage = 'zh';
@@ -127,10 +132,17 @@ class BabelAppController extends ChangeNotifier {
       refreshMicrophones();
       refreshSessions();
     } else {
-      lastNotice = t(
+      final err = BabelFfi.lastLoadError;
+      final baseNotice = t(
         '未加载到 libbabel_bridge 动态库（请先编译 rust/crates/babel-bridge）',
         'libbabel_bridge dynamic library not found (build rust/crates/babel-bridge first).',
       );
+      lastNotice = (err != null && err.isNotEmpty) ? '$baseNotice [$err]' : baseNotice;
+    }
+
+    if (Platform.isAndroid) {
+      await refreshAndroidPermissions();
+      await syncAndroidDownloadState();
     }
 
     initialized = true;
@@ -160,6 +172,7 @@ class BabelAppController extends ChangeNotifier {
       overlayOpacity =
           ((map['overlay_opacity'] as num?)?.toDouble() ?? 0.86).clamp(0.35, 0.96);
       useMirrorDownload = map['use_mirror_download'] as bool? ?? true;
+      androidOnboardingDone = map['android_onboarding_done'] as bool? ?? false;
       customHotwords = map['custom_hotwords'] as String? ?? '';
       if (map['enabled_hotword_presets'] is List) {
         enabledHotwordPresets = (map['enabled_hotword_presets'] as List)
@@ -204,6 +217,7 @@ class BabelAppController extends ChangeNotifier {
         'font_size': fontSize,
         'overlay_opacity': overlayOpacity,
         'use_mirror_download': useMirrorDownload,
+        'android_onboarding_done': androidOnboardingDone,
         'custom_hotwords': customHotwords,
         'enabled_hotword_presets': enabledHotwordPresets.toList(),
         'providers': providers.map((e) => e.toJson()).toList(),
@@ -408,7 +422,96 @@ class BabelAppController extends ChangeNotifier {
     }
   }
 
-  // ---- Lightweight on-demand local model downloader ----
+  // ---- Android runtime permissions & diagnostic helpers ----
+
+  void markAndroidOnboardingDone() {
+    if (androidOnboardingDone) return;
+    androidOnboardingDone = true;
+    notifyListeners();
+    _saveSettings();
+  }
+
+  Future<void> refreshAndroidPermissions() async {
+    if (!Platform.isAndroid) return;
+    try {
+      final raw = await _platformChannel
+          .invokeMapMethod<dynamic, dynamic>('checkAndroidPermissions');
+      if (raw != null) {
+        androidPermissions = AndroidPermissionsStatus.fromMap(raw);
+        notifyListeners();
+      }
+    } catch (_) {}
+  }
+
+  Future<void> requestAndroidStartupPermissions() async {
+    if (!Platform.isAndroid) return;
+    try {
+      final raw = await _platformChannel
+          .invokeMapMethod<dynamic, dynamic>('requestStartupPermissions');
+      if (raw != null) {
+        androidPermissions = AndroidPermissionsStatus.fromMap(raw);
+      }
+    } catch (_) {}
+    androidOnboardingDone = true;
+    notifyListeners();
+    await _saveSettings();
+  }
+
+  Future<void> requestAndroidSinglePermission(String kind) async {
+    if (!Platform.isAndroid) return;
+    try {
+      switch (kind) {
+        case 'microphone':
+          final raw = await _platformChannel
+              .invokeMapMethod<dynamic, dynamic>('requestMicrophonePermission');
+          if (raw != null) {
+            androidPermissions = AndroidPermissionsStatus.fromMap(raw);
+          }
+          break;
+        case 'notifications':
+          final wasDenied = !androidPermissions.notifications;
+          final raw = await _platformChannel
+              .invokeMapMethod<dynamic, dynamic>('requestNotificationPermission');
+          if (raw != null) {
+            androidPermissions = AndroidPermissionsStatus.fromMap(raw);
+          }
+          if (wasDenied && !androidPermissions.notifications) {
+            await _platformChannel.invokeMethod('openNotificationSettings');
+          }
+          break;
+        case 'overlay':
+          await _platformChannel.invokeMethod('requestOverlayPermission');
+          break;
+        case 'battery':
+          await _platformChannel
+              .invokeMethod('requestIgnoreBatteryOptimizations');
+          break;
+        case 'app_settings':
+          await _platformChannel.invokeMethod('openAppSettings');
+          break;
+      }
+    } catch (_) {}
+    await refreshAndroidPermissions();
+  }
+
+  // ---- Lightweight on-demand local model downloader (Resumable HTTP Range) ----
+
+  int get partialDownloadBytes {
+    if (modelsDir.isEmpty) return 0;
+    var sum = 0;
+    for (final rel in [
+      'silero_vad.onnx',
+      p.join('sense-voice', 'tokens.txt'),
+      p.join('sense-voice', 'model.int8.onnx'),
+      p.join('translator', 'HY-MT1.5-1.8B-Q4_K_M.gguf'),
+    ]) {
+      final part = File('${p.join(modelsDir, rel)}.part');
+      if (part.existsSync()) {
+        sum += part.lengthSync();
+      }
+    }
+    return sum;
+  }
 
   void setUseMirrorDownload(bool v) {
     useMirrorDownload = v;
@@ -416,17 +519,187 @@ class BabelAppController extends ChangeNotifier {
     _saveSettings();
   }
 
-  void cancelModelDownload() {
+  Future<void> cancelModelDownload() async {
     _cancelDownload = true;
+    if (Platform.isAndroid) {
+      try {
+        await _platformChannel.invokeMethod('cancelAndroidModelDownload');
+      } catch (_) {}
+      await syncAndroidDownloadState();
+    }
+  }
+
+  Future<void> syncAndroidDownloadState() async {
+    if (!Platform.isAndroid) return;
+    try {
+      final raw = await _platformChannel
+          .invokeMapMethod<dynamic, dynamic>('getAndroidDownloadStatus');
+      if (raw == null) return;
+      final isRunning = raw['running'] as bool? ?? false;
+      final prog = (raw['progress'] as num?)?.toDouble() ?? 0.0;
+      final st = raw['status'] as String? ?? '';
+      final completed = raw['completed'] as bool? ?? false;
+      final cancelled = raw['cancelled'] as bool? ?? false;
+      final err = raw['error'] as String?;
+
+      if (isRunning) {
+        downloadingModels = true;
+        downloadProgress = prog.clamp(0.0, 1.0);
+        if (st.isNotEmpty) downloadStatus = st;
+        _startDownloadPollTimer();
+        notifyListeners();
+      } else {
+        final wasDownloading = downloadingModels;
+        _downloadPollTimer?.cancel();
+        _downloadPollTimer = null;
+        if (wasDownloading || completed || cancelled || err != null) {
+          downloadingModels = false;
+          downloadProgress = completed ? 1.0 : prog.clamp(0.0, 1.0);
+          if (st.isNotEmpty) downloadStatus = st;
+          if (completed && wasDownloading) {
+            lastNotice = t('本地模型已下载就绪', 'Local models ready');
+          }
+          notifyListeners();
+        }
+      }
+    } catch (_) {}
+  }
+
+  void _startDownloadPollTimer() {
+    if (_downloadPollTimer != null) return;
+    _downloadPollTimer = Timer.periodic(
+      const Duration(milliseconds: 300),
+      (_) => syncAndroidDownloadState(),
+    );
+  }
+
+  static Future<(HttpClientResponse, HttpClientRequest)> _openHttpWithRange({
+    required HttpClient client,
+    required String url,
+    required int existingBytes,
+  }) async {
+    var current = Uri.parse(url);
+    for (var hop = 0; hop < 8; hop++) {
+      final req = await client.getUrl(current);
+      req.followRedirects = false;
+      req.headers.set(HttpHeaders.userAgentHeader, 'BabelFloat/0.2.0');
+      if (existingBytes > 0) {
+        req.headers.set(HttpHeaders.rangeHeader, 'bytes=$existingBytes-');
+      }
+      final resp = await req.close();
+      if (resp.statusCode == 301 ||
+          resp.statusCode == 302 ||
+          resp.statusCode == 303 ||
+          resp.statusCode == 307 ||
+          resp.statusCode == 308) {
+        final loc = resp.headers.value(HttpHeaders.locationHeader);
+        await resp.drain<void>();
+        if (loc == null || loc.isEmpty) {
+          throw HttpException('Redirect ${resp.statusCode} without Location', uri: current);
+        }
+        current = current.resolve(loc);
+        continue;
+      }
+      return (resp, req);
+    }
+    throw HttpException('Too many redirects for $url', uri: current);
+  }
+
+  static int _parseTotalFromContentRange(String? contentRange) {
+    if (contentRange == null || contentRange.isEmpty) return -1;
+    final slash = contentRange.lastIndexOf('/');
+    if (slash < 0 || slash + 1 >= contentRange.length) return -1;
+    final tail = contentRange.substring(slash + 1).trim();
+    if (tail == '*') return -1;
+    return int.tryParse(tail) ?? -1;
+  }
+
+  /// Downloads [url] into [destFile] using a `.part` staging file and HTTP `Range`
+  /// resumption (`206 Partial Content` / `416` validation). Preserves `.part` on
+  /// cancellation or network error so subsequent calls resume where they left off.
+  static Future<void> downloadFileResumable({
+    required HttpClient client,
+    required String url,
+    required File destFile,
+    required bool Function() isCancelled,
+    void Function(int received, int total)? onProgress,
+  }) async {
+    if (destFile.existsSync() && destFile.lengthSync() > 0) return;
+    await destFile.parent.create(recursive: true);
+    final part = File('${destFile.path}.part');
+    var existingBytes = part.existsSync() ? part.lengthSync() : 0;
+
+    final (resp, _) = await _openHttpWithRange(
+      client: client,
+      url: url,
+      existingBytes: existingBytes,
+    );
+
+    final contentRange = resp.headers.value(HttpHeaders.contentRangeHeader);
+    if (resp.statusCode == 416) {
+      await resp.drain<void>();
+      final rangeTotal = _parseTotalFromContentRange(contentRange);
+      if (rangeTotal > 0 && existingBytes >= rangeTotal) {
+        if (destFile.existsSync()) destFile.deleteSync();
+        await part.rename(destFile.path);
+        onProgress?.call(rangeTotal, rangeTotal);
+        return;
+      }
+      if (part.existsSync()) part.deleteSync();
+      throw HttpException('HTTP 416 range mismatch for $url');
+    }
+
+    int total;
+    FileMode writeMode;
+    if (resp.statusCode == 206) {
+      final crTotal = _parseTotalFromContentRange(contentRange);
+      total = crTotal > 0
+          ? crTotal
+          : (resp.contentLength > 0 ? existingBytes + resp.contentLength : -1);
+      writeMode = FileMode.append;
+    } else if (resp.statusCode == 200) {
+      existingBytes = 0;
+      total = resp.contentLength;
+      writeMode = FileMode.write;
+    } else {
+      await resp.drain<void>();
+      throw HttpException('HTTP ${resp.statusCode} for $url');
+    }
+
+    var received = existingBytes;
+    final sink = part.openWrite(mode: writeMode);
+    var completedCleanly = false;
+    try {
+      await for (final chunk in resp) {
+        if (isCancelled()) {
+          await sink.flush();
+          await sink.close();
+          return;
+        }
+        sink.add(chunk);
+        received += chunk.length;
+        onProgress?.call(received, total);
+      }
+      await sink.flush();
+      await sink.close();
+      if (total > 0 && received < total) {
+        throw HttpException('Incomplete download ($received/$total bytes) for $url');
+      }
+      completedCleanly = true;
+    } finally {
+      if (!completedCleanly) {
+        try {
+          await sink.close();
+        } catch (_) {}
+      }
+    }
+
+    if (destFile.existsSync()) destFile.deleteSync();
+    await part.rename(destFile.path);
   }
 
   Future<void> downloadLocalModels({required bool includeMtModel}) async {
     if (downloadingModels) return;
-    downloadingModels = true;
-    _cancelDownload = false;
-    downloadProgress = 0.0;
-    downloadStatus = t('准备下载本地模型...', 'Preparing local model download...');
-    notifyListeners();
 
     final hfHost =
         useMirrorDownload ? 'https://hf-mirror.com' : 'https://huggingface.co';
@@ -454,11 +727,46 @@ class BabelAppController extends ChangeNotifier {
         ),
     ];
 
+    downloadingModels = true;
+    _cancelDownload = false;
+    downloadProgress = 0.0;
+    downloadStatus = t('准备断点续传下载离线模型...', 'Preparing resumable model download...');
+    notifyListeners();
+
+    if (Platform.isAndroid) {
+      try {
+        final payload = tasks
+            .map((task) => {
+                  'label': task.$1,
+                  'url': task.$2,
+                  'destPath': p.join(modelsDir, task.$3),
+                })
+            .toList();
+        await _platformChannel.invokeMethod('startAndroidModelDownload', {
+          'tasksJson': jsonEncode(payload),
+          'isEnglish': isEnglish,
+        });
+        _startDownloadPollTimer();
+        await syncAndroidDownloadState();
+      } catch (e) {
+        downloadingModels = false;
+        downloadStatus = t(
+          '无法启动后台下载服务：$e（请检查通知权限后重试）',
+          'Failed to start download service: $e',
+        );
+        notifyListeners();
+      }
+      return;
+    }
+
     final client = HttpClient()..connectionTimeout = const Duration(seconds: 20);
     try {
       for (var idx = 0; idx < tasks.length; idx++) {
         if (_cancelDownload) {
-          downloadStatus = t('已取消下载', 'Download cancelled');
+          downloadStatus = t(
+            '已暂停下载（已保留断点缓存，下次点击可续传）',
+            'Download paused (partial cache preserved for resume)',
+          );
           break;
         }
         final (label, url, relPath) = tasks[idx];
@@ -469,58 +777,58 @@ class BabelAppController extends ChangeNotifier {
           notifyListeners();
           continue;
         }
-        await dst.parent.create(recursive: true);
-        final part = File('${dst.path}.part');
-        downloadStatus = t('正在下载 (${idx + 1}/${tasks.length})：$label', 'Downloading (${idx + 1}/${tasks.length}): $label');
+        downloadStatus = t(
+          '正在下载 (${idx + 1}/${tasks.length})：$label',
+          'Downloading (${idx + 1}/${tasks.length}): $label',
+        );
         notifyListeners();
 
-        final req = await client.getUrl(Uri.parse(url));
-        final resp = await req.close();
-        if (resp.statusCode != 200) {
-          throw HttpException('HTTP ${resp.statusCode} for $url');
-        }
-        final total = resp.contentLength;
-        var received = 0;
-        final sink = part.openWrite();
         var lastUiTick = DateTime.now();
-        await for (final chunk in resp) {
-          if (_cancelDownload) {
-            await sink.close();
-            if (part.existsSync()) part.deleteSync();
-            break;
-          }
-          sink.add(chunk);
-          received += chunk.length;
-          final now = DateTime.now();
-          if (now.difference(lastUiTick).inMilliseconds >= 120) {
-            lastUiTick = now;
-            final fileFrac = total > 0 ? (received / total).clamp(0.0, 1.0) : 0.5;
-            downloadProgress = ((idx + fileFrac) / tasks.length).clamp(0.0, 1.0);
-            final mb = (received / (1024 * 1024)).toStringAsFixed(1);
-            final totalMb =
-                total > 0 ? '/${(total / (1024 * 1024)).toStringAsFixed(1)} MB' : ' MB';
-            downloadStatus = t(
-              '下载中 (${idx + 1}/${tasks.length}) $label · $mb$totalMb',
-              'Downloading (${idx + 1}/${tasks.length}) $label · $mb$totalMb',
-            );
-            notifyListeners();
-          }
-        }
-        if (!_cancelDownload) {
-          await sink.flush();
-          await sink.close();
-          await part.rename(dst.path);
+        await downloadFileResumable(
+          client: client,
+          url: url,
+          destFile: dst,
+          isCancelled: () => _cancelDownload,
+          onProgress: (received, total) {
+            final now = DateTime.now();
+            if (now.difference(lastUiTick).inMilliseconds >= 120) {
+              lastUiTick = now;
+              final fileFrac =
+                  total > 0 ? (received / total).clamp(0.0, 1.0) : 0.5;
+              downloadProgress =
+                  ((idx + fileFrac) / tasks.length).clamp(0.0, 1.0);
+              final mb = (received / (1024 * 1024)).toStringAsFixed(1);
+              final totalMb = total > 0
+                  ? '/${(total / (1024 * 1024)).toStringAsFixed(1)} MB'
+                  : ' MB';
+              downloadStatus = t(
+                '下载中 (${idx + 1}/${tasks.length}) $label · $mb$totalMb',
+                'Downloading (${idx + 1}/${tasks.length}) $label · $mb$totalMb',
+              );
+              notifyListeners();
+            }
+          },
+        );
+        if (_cancelDownload) {
+          downloadStatus = t(
+            '已暂停下载（已保留断点缓存，下次点击可续传）',
+            'Download paused (partial cache preserved for resume)',
+          );
+          break;
         }
       }
       if (!_cancelDownload) {
         downloadProgress = 1.0;
-        downloadStatus = t('模型下载完成，可立即离线使用！', 'Models downloaded and ready for offline use!');
+        downloadStatus = t(
+          '模型下载完成，可立即离线使用！',
+          'Models downloaded and ready for offline use!',
+        );
         lastNotice = t('本地模型已下载就绪', 'Local models ready');
       }
     } catch (e) {
       downloadStatus = t(
-        '下载失败：$e（可切换国内/国际镜像后重试）',
-        'Download failed: $e (try toggling mirror and retry)',
+        '下载中断：$e（已保留断点进度，切换镜像或重试可续传）',
+        'Download failed: $e (partial progress saved; toggle mirror or retry)',
       );
     } finally {
       client.close(force: true);
@@ -1200,6 +1508,7 @@ class BabelAppController extends ChangeNotifier {
   @override
   void dispose() {
     _pollTimer?.cancel();
+    _downloadPollTimer?.cancel();
     super.dispose();
   }
 }

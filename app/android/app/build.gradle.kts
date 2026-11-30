@@ -34,6 +34,13 @@ android {
         noCompress += listOf("onnx", "gguf", "bin", "txt")
     }
 
+    packaging {
+        jniLibs {
+            useLegacyPackaging = true
+            excludes += listOf("lib/armeabi-v7a/**", "lib/x86/**", "lib/x86_64/**")
+        }
+    }
+
     buildTypes {
         release {
             // TODO: Add your own signing config for the release build.

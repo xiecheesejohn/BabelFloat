@@ -281,22 +281,192 @@ jobs:
           mkdir -p target/aarch64-linux-android/release/deps ../app/android/app/src/main/jniLibs/arm64-v8a
           cargo ndk -t arm64-v8a --platform 29 -o ../app/android/app/src/main/jniLibs build --release -p babel-bridge --no-default-features --features local-asr
           # Bundle prebuilt sherpa-onnx + onnxruntime + libc++_shared for Android arm64-v8a
-          find target/aarch64-linux-android/release "$HOME/.cache/sherpa-rs" \
-            \( -name 'libsherpa-onnx-c-api.so' -o -name 'libonnxruntime*.so' \) 2>/dev/null \
-            | grep -E 'aarch64|arm64-v8a' | while read -r f; do
-              cp -f "$f" ../app/android/app/src/main/jniLibs/arm64-v8a/
-            done || true
+          python3 - <<'PY'
+          import os, shutil, struct
+
+          out_dir = "../app/android/app/src/main/jniLibs/arm64-v8a"
+          roots = ["target/aarch64-linux-android/release", os.path.expanduser("~/.cache/sherpa-rs")]
+
+          def is_aarch64_elf(path):
+            try:
+              with open(path, "rb") as f:
+                hdr = f.read(20)
+              if len(hdr) < 20 or hdr[:4] != b"\x7fELF" or hdr[4] != 2:
+                return False
+              _, e_machine = struct.unpack_from("<HH", hdr, 16)
+              return e_machine == 183  # EM_AARCH64
+            except OSError:
+              return False
+
+          candidates = {}
+          for root in roots:
+            if not os.path.isdir(root):
+              continue
+            for dirpath, _, filenames in os.walk(root):
+              for fn in filenames:
+                if (fn.startswith("libsherpa-onnx") or fn.startswith("libonnxruntime")) and fn.endswith(".so"):
+                  full = os.path.join(dirpath, fn)
+                  if is_aarch64_elf(full):
+                    candidates.setdefault(fn, []).append(full)
+
+          for fn, paths in sorted(candidates.items()):
+            # Prefer paths explicitly scoped to arm64-v8a when multiple matches exist
+            paths.sort(key=lambda p: (0 if "/arm64-v8a/" in p else 1, p))
+            chosen = paths[0]
+            shutil.copy2(chosen, os.path.join(out_dir, fn))
+            print(f"Selected arm64-v8a {fn}: {chosen}")
+          PY
           LIBCPP="$(find "$ANDROID_NDK_HOME" -path '*/aarch64-linux-android/libc++_shared.so' | head -n 1)"
           if [ -n "$LIBCPP" ]; then
             cp -f "$LIBCPP" ../app/android/app/src/main/jniLibs/arm64-v8a/
           fi
           ls -lh ../app/android/app/src/main/jniLibs/arm64-v8a/
+          python3 - <<'PY'
+          import os, struct, sys
+
+          out_dir = "../app/android/app/src/main/jniLibs/arm64-v8a"
+          required_libs = {
+            "libbabel_bridge.so",
+            "libsherpa-onnx-c-api.so",
+            "libonnxruntime.so",
+            "libc++_shared.so",
+          }
+          present = set(os.listdir(out_dir))
+          missing_req = sorted(required_libs - present)
+          if missing_req:
+            print(f"ERROR: Missing required arm64-v8a libraries: {missing_req}", file=sys.stderr)
+            sys.exit(1)
+
+          sys_libs = {
+            "libc.so", "libm.so", "libdl.so", "liblog.so", "libandroid.so",
+            "libz.so", "libOpenSLES.so", "libaaudio.so", "libEGL.so",
+            "libGLESv2.so", "libjnigraphics.so", "libmediandk.so",
+            "libneuralnetworks.so",
+          }
+
+          def parse_elf64(path):
+            with open(path, "rb") as f:
+              data = f.read()
+            if data[:4] != b"\x7fELF" or data[4] != 2:
+              return None
+            _, e_machine = struct.unpack_from("<HH", data, 16)
+            if e_machine != 183:
+              return None
+            e_phoff, e_shoff = struct.unpack_from("<QQ", data, 32)
+            e_phentsize, e_phnum, e_shentsize, e_shnum, _ = struct.unpack_from("<HHHHH", data, 54)
+            phdrs = [
+              struct.unpack_from("<IIQQQQQQ", data, e_phoff + i * e_phentsize)
+              for i in range(e_phnum)
+            ]
+            def va2off(va):
+              for pt, _, po, pva, _, pfsz, _, _ in phdrs:
+                if pt == 1 and pva <= va < pva + pfsz:
+                  return po + (va - pva)
+              return None
+            def cstr(o):
+              if o is None or o >= len(data):
+                return None
+              end = data.find(b"\x00", o)
+              return data[o:end].decode("utf-8", "replace")
+            strtab_va, dyn_entries = None, []
+            for pt, _, po, _, _, pfsz, _, _ in phdrs:
+              if pt == 2:
+                pos = po
+                while pos + 16 <= po + pfsz:
+                  tag, val = struct.unpack_from("<qQ", data, pos)
+                  pos += 16
+                  if tag == 0:
+                    break
+                  dyn_entries.append((tag, val))
+                  if tag == 5:
+                    strtab_va = val
+            st_off = va2off(strtab_va) if strtab_va is not None else None
+            needed = []
+            if st_off is not None:
+              for tag, val in dyn_entries:
+                if tag == 1:
+                  needed.append(cstr(st_off + val))
+            dynsym = set()
+            shdrs = [
+              struct.unpack_from("<IIQQQQIIQQ", data, e_shoff + i * e_shentsize)
+              for i in range(e_shnum)
+            ]
+            for sh in shdrs:
+              if sh[1] == 11:  # SHT_DYNSYM
+                str_sh = shdrs[sh[6]]
+                s_off = str_sh[4]
+                cnt = sh[5] // sh[9]
+                for j in range(cnt):
+                  st_name, _, _, st_shndx, _, _ = struct.unpack_from("<IBBHQQ", data, sh[4] + j * sh[9])
+                  if st_shndx != 0:
+                    name = cstr(s_off + st_name)
+                    if name:
+                      dynsym.add(name)
+            return needed, dynsym
+
+          for fn in sorted(present):
+            if not fn.endswith(".so"):
+              continue
+            info = parse_elf64(os.path.join(out_dir, fn))
+            if info is None:
+              print(f"ERROR: {fn} is not a 64-bit AArch64 ELF!", file=sys.stderr)
+              sys.exit(1)
+            needed, dynsym = info
+            unresolved = [n for n in needed if n not in present and n not in sys_libs]
+            print(f"Verified ELF arm64-v8a {fn}: NEEDED={needed}")
+            if unresolved:
+              print(f"ERROR: {fn} has unresolved DT_NEEDED entries: {unresolved}", file=sys.stderr)
+              sys.exit(1)
+            if fn == "libbabel_bridge.so":
+              required_syms = {
+                "babel_init",
+                "babel_start_session_json",
+                "babel_poll_event_json",
+                "babel_free_string",
+                "Java_com_babelfloat_babelfloat_NativeAudioBridge_nativePushAudio",
+              }
+              missing_syms = sorted(required_syms - dynsym)
+              if missing_syms:
+                print(f"ERROR: libbabel_bridge.so missing exported symbols: {missing_syms}", file=sys.stderr)
+                sys.exit(1)
+              print("Verified all required exported symbols in libbabel_bridge.so")
+          PY
 
       - name: Build Android release APK (arm64-v8a)
         working-directory: app
         run: |
           flutter pub get
           flutter build apk --release --target-platform android-arm64
+
+      - name: Verify Android APK native libraries
+        run: |
+          python3 - <<'PY'
+          import struct, sys, zipfile
+
+          apk_path = "app/build/app/outputs/flutter-apk/app-release.apk"
+          required_libs = {
+            "lib/arm64-v8a/libbabel_bridge.so",
+            "lib/arm64-v8a/libsherpa-onnx-c-api.so",
+            "lib/arm64-v8a/libonnxruntime.so",
+            "lib/arm64-v8a/libc++_shared.so",
+          }
+          with zipfile.ZipFile(apk_path, "r") as zf:
+            lib_entries = [i.filename for i in zf.infolist() if i.filename.startswith("lib/") and i.filename.endswith(".so")]
+            non_arm64 = [p for p in lib_entries if not p.startswith("lib/arm64-v8a/")]
+            if non_arm64:
+              print(f"ERROR: Non-arm64 native libs leaked into APK: {non_arm64}", file=sys.stderr)
+              sys.exit(1)
+            missing = sorted(required_libs - set(lib_entries))
+            if missing:
+              print(f"ERROR: Required native libs missing from APK: {missing}", file=sys.stderr)
+              sys.exit(1)
+            for p in sorted(lib_entries):
+              hdr = zf.read(p)[:20]
+              if len(hdr) < 20 or hdr[:4] != b"\x7fELF" or hdr[4] != 2 or struct.unpack_from("<HH", hdr, 16)[1] != 183:
+                print(f"ERROR: APK entry {p} is NOT a 64-bit AArch64 ELF!", file=sys.stderr)
+                sys.exit(1)
+              print(f"Verified APK arm64-v8a ELF: {p}")
+          PY
 
       - name: Prepare Android artifact
         run: |
