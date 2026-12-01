@@ -3,6 +3,7 @@ import 'package:flutter_test/flutter_test.dart';
 
 import 'package:babelfloat/main.dart';
 import 'package:babelfloat/models/babel_models.dart';
+import 'package:babelfloat/services/app_updater.dart';
 import 'package:babelfloat/state/babel_controller.dart';
 
 void main() {
@@ -79,6 +80,15 @@ void main() {
       final controller = BabelAppController();
       controller.androidTopInsetDp = tc.nativeTop;
       controller.androidBottomInsetDp = tc.nativeBottom;
+      controller.availableUpdate = const AppUpdateInfo(
+        tagName: 'v0.2.1',
+        version: '0.2.1',
+        releaseNotes: '- Fix Android 16KB page-size\n- Add in-app update',
+        htmlUrl: 'https://github.com/xiecheesejohn/BabelFloat/releases/tag/v0.2.1',
+        assetName: 'BabelFloat-v0.2.1-android-arm64-v8a.apk',
+        assetUrl: 'https://example.com/BabelFloat-v0.2.1-android-arm64-v8a.apk',
+        assetSize: 48413788,
+      );
       controller.lastNotice =
           '未加载到 libbabel_bridge 动态库 [libbabel_bridge.so: dlopen failed: program alignment (4096) cannot be smaller than system page size (16384) '
           '— long diagnostic message repeated to verify bounded scrollable notice banner on narrow Android viewports]';

@@ -1520,6 +1520,50 @@ enum SettingsSubTab: String, CaseIterable, Identifiable {
     }
 }
 
+struct AppUpdateInfo: Equatable {
+    let tagName: String
+    let version: String
+    let releaseNotes: String
+    let htmlUrl: String
+    let assetName: String?
+    let assetUrl: String?
+    let assetSize: Int64
+
+    var formattedSize: String {
+        guard assetSize > 0 else { return "" }
+        return String(format: "%.1f MB", Double(assetSize) / (1024.0 * 1024.0))
+    }
+}
+
+private func compareSemver(_ a: String, _ b: String) -> Int {
+    func parseCore(_ raw: String) -> [Int] {
+        var s = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        if s.hasPrefix("v") || s.hasPrefix("V") { s.removeFirst() }
+        if let plus = s.firstIndex(of: "+") { s = String(s[..<plus]) }
+        if let dash = s.firstIndex(of: "-") { s = String(s[..<dash]) }
+        let parts = s.split(separator: ".")
+        return (0..<3).map { idx in
+            guard idx < parts.count else { return 0 }
+            let digits = parts[idx].filter { $0.isNumber }
+            return Int(digits) ?? 0
+        }
+    }
+    func isPrerelease(_ raw: String) -> Bool {
+        var s = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let plus = s.firstIndex(of: "+") { s = String(s[..<plus]) }
+        return s.contains("-")
+    }
+    let pa = parseCore(a)
+    let pb = parseCore(b)
+    for i in 0..<3 {
+        if pa[i] != pb[i] { return pa[i] < pb[i] ? -1 : 1 }
+    }
+    let preA = isPrerelease(a)
+    let preB = isPrerelease(b)
+    if preA == preB { return 0 }
+    return preA ? -1 : 1
+}
+
 // ============================================================================
 // Shared ViewModel powering BOTH Main Dashboard Window & Floating Overlay
 // ============================================================================
@@ -2067,6 +2111,22 @@ final class BabelViewModel: ObservableObject {
     private var scRecoveryTask: Task<Void, Never>?
     private var wakeObservers: [NSObjectProtocol] = []
     private var discardedSegmentIds: Set<Int> = []
+    // In-app update state (GitHub Releases)
+    let appVersion: String = (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "0.2.1"
+    let appBuild: String = (Bundle.main.infoDictionary?["CFBundleVersion"] as? String) ?? "3"
+    #if arch(arm64)
+    let appArch: String = "arm64"
+    #else
+    let appArch: String = "x86_64"
+    #endif
+    @Published var checkingUpdate = false
+    @Published var availableUpdate: AppUpdateInfo? = nil
+    @Published var updateStatusMessage: String = ""
+    @Published var downloadingUpdate = false
+    @Published var updateDownloadProgress: Double = 0.0
+    @Published var downloadedUpdatePath: String? = nil
+    private var updateDownloadTask: Task<Void, Never>?
+
     let dataDir: String
     let modelsDir: String
 
@@ -2121,6 +2181,12 @@ final class BabelViewModel: ObservableObject {
                 }
             }
             wakeObservers.append(obs)
+        }
+
+        // Silent non-blocking update check 3 seconds after launch
+        Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: 3_000_000_000)
+            await self?.checkForUpdates(silent: true)
         }
     }
 
@@ -3246,6 +3312,221 @@ final class BabelViewModel: ObservableObject {
         }
         statusMessage = L("已清空诊断日志", "Diagnostic log cleared")
     }
+
+    // MARK: - In-App Software Update (GitHub Releases)
+
+    func checkForUpdates(silent: Bool = false) async {
+        guard !checkingUpdate else { return }
+        checkingUpdate = true
+        if !silent {
+            updateStatusMessage = L("正在检查 GitHub 最新版本...", "Checking GitHub Releases...")
+        }
+        defer { checkingUpdate = false }
+
+        guard let url = URL(string: "https://api.github.com/repos/xiecheesejohn/BabelFloat/releases/latest") else { return }
+        var req = URLRequest(url: url, timeoutInterval: 15)
+        req.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
+        req.setValue("BabelFloat/\(appVersion)", forHTTPHeaderField: "User-Agent")
+
+        do {
+            let (data, resp) = try await URLSession.shared.data(for: req)
+            guard let http = resp as? HTTPURLResponse, http.statusCode == 200 else {
+                let code = (resp as? HTTPURLResponse)?.statusCode ?? -1
+                if !silent {
+                    updateStatusMessage = L("检查更新失败：HTTP \(code)", "Update check failed: HTTP \(code)")
+                }
+                return
+            }
+            guard let json = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+                  let tagName = (json["tag_name"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
+                  !tagName.isEmpty else {
+                if !silent {
+                    updateStatusMessage = L("未找到有效发布版本", "No valid release found")
+                }
+                return
+            }
+            let cleanVer = (tagName.hasPrefix("v") || tagName.hasPrefix("V")) ? String(tagName.dropFirst()) : tagName
+            let htmlUrl = (json["html_url"] as? String) ?? "https://github.com/xiecheesejohn/BabelFloat/releases/latest"
+            let notes = ((json["body"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            let assets = (json["assets"] as? [[String: Any]]) ?? []
+
+            let archTokens: [String] = appArch == "arm64" ? ["arm64", "aarch64"] : ["x64", "x86_64", "intel"]
+            var bestAsset: [String: Any]? = nil
+            var bestScore = -1
+            for asset in assets {
+                let name = ((asset["name"] as? String) ?? "").lowercased()
+                let dl = ((asset["browser_download_url"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                guard name.hasSuffix(".dmg"), !dl.isEmpty else { continue }
+                var score = 0
+                if name.contains("macos") || name.contains("darwin") { score += 10 }
+                for tok in archTokens {
+                    if name.contains(tok) {
+                        score += (tok == appArch) ? 10 : 6
+                        break
+                    }
+                }
+                if score > bestScore {
+                    bestScore = score
+                    bestAsset = asset
+                }
+            }
+
+            if compareSemver(cleanVer, appVersion) > 0 {
+                let info = AppUpdateInfo(
+                    tagName: tagName,
+                    version: cleanVer,
+                    releaseNotes: notes,
+                    htmlUrl: htmlUrl,
+                    assetName: bestAsset?["name"] as? String,
+                    assetUrl: bestAsset?["browser_download_url"] as? String,
+                    assetSize: (bestAsset?["size"] as? NSNumber)?.int64Value ?? 0
+                )
+                availableUpdate = info
+                let sizeTag = info.formattedSize.isEmpty ? "" : "（\(info.formattedSize)）"
+                updateStatusMessage = L("发现新版本 \(tagName)\(sizeTag)", "Update available: \(tagName)\(sizeTag)")
+            } else {
+                availableUpdate = nil
+                if !silent {
+                    updateStatusMessage = L(
+                        "当前已是最新版本（v\(appVersion) · \(appArch)）",
+                        "You are up to date (v\(appVersion) · \(appArch))"
+                    )
+                }
+            }
+        } catch {
+            if !silent {
+                updateStatusMessage = L("检查更新失败：\(error.localizedDescription)", "Update check failed: \(error.localizedDescription)")
+            }
+        }
+    }
+
+    func downloadAndOpenUpdate() {
+        guard let upd = availableUpdate, !downloadingUpdate else { return }
+        guard let assetUrlStr = upd.assetUrl, let assetName = upd.assetName,
+              let url = URL(string: assetUrlStr) else {
+            openUpdateReleasePage()
+            return
+        }
+
+        downloadingUpdate = true
+        updateDownloadProgress = 0.0
+        updateStatusMessage = L("正在下载 \(assetName)...", "Downloading \(assetName)...")
+
+        updateDownloadTask?.cancel()
+        updateDownloadTask = Task { @MainActor [weak self] in
+            guard let self else { return }
+            defer { self.downloadingUpdate = false }
+            do {
+                let dlDir = FileManager.default.urls(for: .downloadsDirectory, in: .userDomainMask).first
+                    ?? URL(fileURLWithPath: NSTemporaryDirectory())
+                try FileManager.default.createDirectory(at: dlDir, withIntermediateDirectories: true)
+                let destUrl = dlDir.appendingPathComponent(assetName)
+                let partUrl = dlDir.appendingPathComponent("\(assetName).part")
+
+                if !FileManager.default.fileExists(atPath: destUrl.path) {
+                    var req = URLRequest(url: url, timeoutInterval: 60)
+                    req.setValue("BabelFloat/\(self.appVersion)", forHTTPHeaderField: "User-Agent")
+                    let existingSize = (try? FileManager.default.attributesOfItem(atPath: partUrl.path)[.size] as? NSNumber)?.int64Value ?? 0
+                    if existingSize > 0 {
+                        req.setValue("bytes=\(existingSize)-", forHTTPHeaderField: "Range")
+                    }
+
+                    let (bytes, response) = try await URLSession.shared.bytes(for: req)
+                    guard let http = response as? HTTPURLResponse, (200...299).contains(http.statusCode) else {
+                        let code = (response as? HTTPURLResponse)?.statusCode ?? -1
+                        throw NSError(domain: "BabelUpdate", code: code, userInfo: [NSLocalizedDescriptionKey: "HTTP \(code)"])
+                    }
+                    let resumed = (http.statusCode == 206 && existingSize > 0)
+                    let startOffset: Int64 = resumed ? existingSize : 0
+                    let expectedLen = response.expectedContentLength
+                    let totalBytes: Int64 = expectedLen > 0 ? (startOffset + expectedLen) : upd.assetSize
+
+                    if !resumed || !FileManager.default.fileExists(atPath: partUrl.path) {
+                        FileManager.default.createFile(atPath: partUrl.path, contents: nil)
+                    }
+                    let fh = try FileHandle(forWritingTo: partUrl)
+                    defer { try? fh.close() }
+                    if resumed {
+                        try fh.seekToEnd()
+                    } else {
+                        try fh.truncate(atOffset: 0)
+                    }
+
+                    var received: Int64 = startOffset
+                    var buffer = Data()
+                    buffer.reserveCapacity(128 * 1024)
+                    var lastUiUpdate = Date.distantPast
+
+                    for try await byte in bytes {
+                        if Task.isCancelled { throw CancellationError() }
+                        buffer.append(byte)
+                        if buffer.count >= 64 * 1024 {
+                            try fh.write(contentsOf: buffer)
+                            received += Int64(buffer.count)
+                            buffer.removeAll(keepingCapacity: true)
+                            let now = Date()
+                            if now.timeIntervalSince(lastUiUpdate) >= 0.15 {
+                                lastUiUpdate = now
+                                if totalBytes > 0 {
+                                    let p = min(1.0, max(0.0, Double(received) / Double(totalBytes)))
+                                    self.updateDownloadProgress = p
+                                    let rMb = String(format: "%.1f", Double(received) / 1048576.0)
+                                    let tMb = String(format: "%.1f", Double(totalBytes) / 1048576.0)
+                                    self.updateStatusMessage = self.L(
+                                        "下载更新 \(assetName)：\(rMb) / \(tMb) MB (\(Int((p * 100).rounded()))%)",
+                                        "Downloading \(assetName): \(rMb) / \(tMb) MB (\(Int((p * 100).rounded()))%)"
+                                    )
+                                }
+                            }
+                        }
+                    }
+                    if !buffer.isEmpty {
+                        try fh.write(contentsOf: buffer)
+                        received += Int64(buffer.count)
+                    }
+                    try fh.synchronize()
+                    if FileManager.default.fileExists(atPath: destUrl.path) {
+                        try FileManager.default.removeItem(at: destUrl)
+                    }
+                    try FileManager.default.moveItem(at: partUrl, to: destUrl)
+                }
+
+                self.downloadedUpdatePath = destUrl.path
+                self.updateDownloadProgress = 1.0
+                NSWorkspace.shared.open(destUrl)
+                self.updateStatusMessage = self.L(
+                    "安装包已下载并打开：\(destUrl.lastPathComponent)（拖入 Applications 覆盖更新即可）",
+                    "Downloaded & opened \(destUrl.lastPathComponent) — drag into Applications to update."
+                )
+            } catch is CancellationError {
+                self.updateStatusMessage = self.L("已暂停更新下载（保留断点缓存）", "Update download paused (progress saved)")
+            } catch {
+                self.updateStatusMessage = self.L("下载更新失败：\(error.localizedDescription)", "Update download failed: \(error.localizedDescription)")
+            }
+        }
+    }
+
+    func cancelUpdateDownload() {
+        updateDownloadTask?.cancel()
+        updateDownloadTask = nil
+    }
+
+    func openDownloadedUpdate() {
+        guard let p = downloadedUpdatePath, FileManager.default.fileExists(atPath: p) else { return }
+        NSWorkspace.shared.open(URL(fileURLWithPath: p))
+    }
+
+    func revealDownloadedUpdate() {
+        guard let p = downloadedUpdatePath, FileManager.default.fileExists(atPath: p) else { return }
+        NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: p)])
+    }
+
+    func openUpdateReleasePage() {
+        let urlStr = availableUpdate?.htmlUrl ?? "https://github.com/xiecheesejohn/BabelFloat/releases/latest"
+        if let u = URL(string: urlStr) {
+            NSWorkspace.shared.open(u)
+        }
+    }
 }
 
 // ============================================================================
@@ -3334,10 +3615,19 @@ struct MainDashboardView: View {
                         .font(.system(size: 18))
                         .foregroundColor(.cyan)
                     VStack(alignment: .leading, spacing: 1) {
-                        Text("BabelFloat")
-                            .font(.system(size: 15, weight: .bold))
-                            .foregroundColor(.white)
-                        Text(vm.L("实时双语字幕助手", "Live Bilingual Subtitles"))
+                        HStack(spacing: 5) {
+                            Text("BabelFloat")
+                                .font(.system(size: 15, weight: .bold))
+                                .foregroundColor(.white)
+                            Text("v\(vm.appVersion)")
+                                .font(.system(size: 9.5, weight: .semibold, design: .monospaced))
+                                .foregroundColor(.cyan.opacity(0.9))
+                                .padding(.horizontal, 5)
+                                .padding(.vertical, 1)
+                                .background(Color.cyan.opacity(0.14))
+                                .cornerRadius(4)
+                        }
+                        Text(vm.L("实时双语字幕助手 · \(vm.appArch)", "Live Bilingual Subtitles · \(vm.appArch)"))
                             .font(.system(size: 10))
                             .foregroundColor(.white.opacity(0.5))
                     }
@@ -3345,6 +3635,37 @@ struct MainDashboardView: View {
                 .padding(.horizontal, 14)
                 .padding(.top, 16)
                 .padding(.bottom, 8)
+
+                if let upd = vm.availableUpdate {
+                    Button(action: {
+                        vm.selectedTab = .settings
+                        vm.selectedSettingsSubTab = .overlay
+                    }) {
+                        HStack(spacing: 6) {
+                            Image(systemName: "arrow.down.circle.fill")
+                                .font(.system(size: 11.5))
+                            Text(vm.L("发现新版本 \(upd.tagName)", "Update \(upd.tagName)"))
+                                .font(.system(size: 11, weight: .semibold))
+                                .lineLimit(1)
+                            Spacer(minLength: 0)
+                            Image(systemName: "chevron.right")
+                                .font(.system(size: 9.5))
+                        }
+                        .foregroundColor(.cyan)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 6)
+                        .background(Color.cyan.opacity(0.14))
+                        .cornerRadius(8)
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 8)
+                                .stroke(Color.cyan.opacity(0.42), lineWidth: 1)
+                        )
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .padding(.horizontal, 10)
+                    .padding(.bottom, 6)
+                }
 
                 // Permanent always-visible Online API vs. Offline Local Engine Card
                 SidebarEngineStatusCard(vm: vm)
@@ -4544,6 +4865,7 @@ struct SettingsTab: View {
                         overlayAppearanceCard
                         vadTuningCard
                         diagnosticLogCard
+                        softwareUpdateCard
                     }
                 }
                 .padding(20)
@@ -4758,6 +5080,116 @@ struct SettingsTab: View {
                 .foregroundColor(.white.opacity(0.5))
                 .lineLimit(1)
                 .textSelection(.enabled)
+        }
+        .padding(14)
+        .background(Color.white.opacity(0.05))
+        .cornerRadius(12)
+    }
+
+    private var softwareUpdateCard: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 8) {
+                Image(systemName: "arrow.triangle.2.circlepath.circle.fill")
+                    .foregroundColor(.cyan)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(vm.L("应用版本与在线更新", "App Version & Software Updates"))
+                        .font(.system(size: 13.5, weight: .semibold))
+                        .foregroundColor(.white)
+                    Text(vm.L(
+                        "当前版本：v\(vm.appVersion) (build \(vm.appBuild)) · macos-\(vm.appArch)",
+                        "Current: v\(vm.appVersion) (build \(vm.appBuild)) · macos-\(vm.appArch)"
+                    ))
+                        .font(.system(size: 11))
+                        .foregroundColor(.white.opacity(0.58))
+                }
+                Spacer()
+                Button(action: {
+                    Task { await vm.checkForUpdates(silent: false) }
+                }) {
+                    Text(vm.checkingUpdate ? vm.L("检查中...", "Checking...") : vm.L("检查更新", "Check Updates"))
+                }
+                .buttonStyle(.bordered)
+                .font(.system(size: 11.5))
+                .disabled(vm.checkingUpdate || vm.downloadingUpdate)
+            }
+
+            if !vm.updateStatusMessage.isEmpty {
+                Text(vm.updateStatusMessage)
+                    .font(.system(size: 11.5))
+                    .foregroundColor(.cyan)
+            }
+
+            if let upd = vm.availableUpdate {
+                VStack(alignment: .leading, spacing: 8) {
+                    let assetLine = [upd.assetName, upd.formattedSize.isEmpty ? nil : "(\(upd.formattedSize))"]
+                        .compactMap { $0 }
+                        .joined(separator: " ")
+                    Text(vm.L("最新版本：\(upd.tagName) \(assetLine)", "Latest: \(upd.tagName) \(assetLine)"))
+                        .font(.system(size: 12.5, weight: .semibold))
+                        .foregroundColor(.cyan)
+
+                    if !upd.releaseNotes.isEmpty {
+                        ScrollView {
+                            Text(upd.releaseNotes)
+                                .font(.system(size: 11.5))
+                                .foregroundColor(.white.opacity(0.76))
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                        }
+                        .frame(maxHeight: 110)
+                    }
+
+                    if vm.downloadingUpdate {
+                        ProgressView(value: vm.updateDownloadProgress)
+                            .progressViewStyle(.linear)
+                        HStack {
+                            Spacer()
+                            Button(vm.L("暂停下载", "Pause")) { vm.cancelUpdateDownload() }
+                                .buttonStyle(.bordered)
+                                .font(.system(size: 11.5))
+                        }
+                    } else {
+                        HStack(spacing: 8) {
+                            if let p = vm.downloadedUpdatePath, FileManager.default.fileExists(atPath: p) {
+                                Button(vm.L("打开已下载安装包 (.dmg)", "Open Downloaded .dmg")) {
+                                    vm.openDownloadedUpdate()
+                                }
+                                .buttonStyle(.borderedProminent)
+                                .font(.system(size: 11.5, weight: .semibold))
+
+                                Button(vm.L("在 Finder 中显示", "Reveal in Finder")) {
+                                    vm.revealDownloadedUpdate()
+                                }
+                                .buttonStyle(.bordered)
+                                .font(.system(size: 11.5))
+                            } else {
+                                Button(vm.L("下载并打开安装包 (.dmg)", "Download & Open .dmg")) {
+                                    vm.downloadAndOpenUpdate()
+                                }
+                                .buttonStyle(.borderedProminent)
+                                .font(.system(size: 11.5, weight: .semibold))
+                            }
+                            Button(vm.L("打开 GitHub 发布页", "Open Release Page")) {
+                                vm.openUpdateReleasePage()
+                            }
+                            .buttonStyle(.bordered)
+                            .font(.system(size: 11.5))
+                        }
+                    }
+                }
+                .padding(12)
+                .background(Color.cyan.opacity(0.08))
+                .cornerRadius(10)
+                .overlay(
+                    RoundedRectangle(cornerRadius: 10)
+                        .stroke(Color.cyan.opacity(0.32), lineWidth: 1)
+                )
+            } else {
+                Button(vm.L("前往 GitHub Releases 查看全部版本", "View all releases on GitHub")) {
+                    vm.openUpdateReleasePage()
+                }
+                .buttonStyle(.link)
+                .font(.system(size: 11.5))
+            }
         }
         .padding(14)
         .background(Color.white.opacity(0.05))

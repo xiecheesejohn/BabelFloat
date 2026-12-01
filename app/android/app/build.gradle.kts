@@ -42,11 +42,29 @@ android {
         }
     }
 
+    signingConfigs {
+        val ksPath = System.getenv("ANDROID_KEYSTORE_PATH")
+        val ksPassword = System.getenv("ANDROID_KEYSTORE_PASSWORD")
+        val kAlias = System.getenv("ANDROID_KEY_ALIAS")
+        val kPassword = System.getenv("ANDROID_KEY_PASSWORD")
+        if (!ksPath.isNullOrBlank() && !ksPassword.isNullOrBlank() && !kAlias.isNullOrBlank() && !kPassword.isNullOrBlank()) {
+            create("release") {
+                storeFile = file(ksPath)
+                if (ksPath.endsWith(".p12", ignoreCase = true)) {
+                    storeType = "PKCS12"
+                }
+                storePassword = ksPassword
+                keyAlias = kAlias
+                keyPassword = kPassword
+            }
+        }
+    }
+
     buildTypes {
         release {
-            // TODO: Add your own signing config for the release build.
-            // Signing with the debug keys for now, so `flutter run --release` works.
-            signingConfig = signingConfigs.getByName("debug")
+            // Use persistent release signing when configured (enables overwrite-install / in-app APK updates);
+            // fall back to debug key for local/unconfigured dev builds.
+            signingConfig = signingConfigs.findByName("release") ?: signingConfigs.getByName("debug")
         }
     }
 }

@@ -54,17 +54,26 @@ jobs:
           find ~/Library/Caches/sherpa-rs -name '*.dylib' -exec cp -af {} target/release/deps/ \; 2>/dev/null || true
 
       - name: Build & package macOS .app and .dmg
-        run: bash macos-app/build_mac_app.sh --dmg
+        run: |
+          if [ "${GITHUB_REF_TYPE}" = "tag" ]; then
+            PKG_VERSION="${GITHUB_REF_NAME}"
+          else
+            BASE_VER="$(awk '/^version:/ {print $2; exit}' app/pubspec.yaml | cut -d+ -f1)"
+            PKG_VERSION="v${BASE_VER:-0.2.0}-${GITHUB_SHA::7}"
+          fi
+          echo "PKG_VERSION=$PKG_VERSION" >> "$GITHUB_ENV"
+          BABELFLOAT_DMG_TAG="$PKG_VERSION" bash macos-app/build_mac_app.sh --dmg
 
       - name: Prepare macOS artifact
         run: |
           mkdir -p artifacts
-          cp dist/BabelFloat.dmg artifacts/BabelFloat-macos-arm64.dmg
+          cp "dist/BabelFloat-${PKG_VERSION}-macos-arm64.dmg" "artifacts/BabelFloat-${PKG_VERSION}-macos-arm64.dmg"
+          ls -lh artifacts/
 
       - uses: actions/upload-artifact@v4
         with:
           name: BabelFloat-macos-arm64
-          path: artifacts/BabelFloat-macos-arm64.dmg
+          path: artifacts/BabelFloat-*.dmg
 
   build-linux:
     name: Linux (x64 Flutter + GTK3)
@@ -127,6 +136,12 @@ jobs:
 
       - name: Bundle Rust shared libraries & package tar.gz
         run: |
+          if [ "${GITHUB_REF_TYPE}" = "tag" ]; then
+            PKG_VERSION="${GITHUB_REF_NAME}"
+          else
+            BASE_VER="$(awk '/^version:/ {print $2; exit}' app/pubspec.yaml | cut -d+ -f1)"
+            PKG_VERSION="v${BASE_VER:-0.2.0}-${GITHUB_SHA::7}"
+          fi
           BUNDLE_DIR="app/build/linux/x64/release/bundle"
           LIB_DIR="$BUNDLE_DIR/lib"
           mkdir -p "$LIB_DIR" artifacts
@@ -138,12 +153,13 @@ jobs:
             patchelf --set-rpath '$ORIGIN' "$LIB_DIR/libbabel_whisper.so" || true
           fi
           ls -lh "$LIB_DIR"
-          tar -czf artifacts/BabelFloat-linux-x64.tar.gz -C "$BUNDLE_DIR" .
+          tar -czf "artifacts/BabelFloat-${PKG_VERSION}-linux-x64.tar.gz" -C "$BUNDLE_DIR" .
+          ls -lh artifacts/
 
       - uses: actions/upload-artifact@v4
         with:
           name: BabelFloat-linux-x64
-          path: artifacts/BabelFloat-linux-x64.tar.gz
+          path: artifacts/BabelFloat-*.tar.gz
 
   build-windows:
     name: Windows (x64 Flutter + WASAPI)
@@ -196,6 +212,14 @@ jobs:
       - name: Bundle Rust DLLs & package zip
         shell: pwsh
         run: |
+          if ($env:GITHUB_REF_TYPE -eq "tag") {
+            $pkgVersion = $env:GITHUB_REF_NAME
+          } else {
+            $verLine = (Select-String -Path "app\pubspec.yaml" -Pattern "^version:\s*([^\s+]+)" | Select-Object -First 1)
+            $baseVer = if ($verLine) { $verLine.Matches[0].Groups[1].Value } else { "0.2.0" }
+            $shortSha = $env:GITHUB_SHA.Substring(0, 7)
+            $pkgVersion = "v$baseVer-$shortSha"
+          }
           $outDir = "app\build\windows\x64\runner\Release"
           New-Item -ItemType Directory -Force -Path "artifacts" | Out-Null
           Copy-Item "rust\target\release\babel_bridge.dll" $outDir -Force
@@ -211,12 +235,13 @@ jobs:
             }
           }
           Get-ChildItem $outDir | Select-Object Name, Length
-          Compress-Archive -Path "$outDir\*" -DestinationPath "artifacts\BabelFloat-windows-x64.zip" -Force
+          Compress-Archive -Path "$outDir\*" -DestinationPath "artifacts\BabelFloat-$pkgVersion-windows-x64.zip" -Force
+          Get-ChildItem artifacts | Select-Object Name, Length
 
       - uses: actions/upload-artifact@v4
         with:
           name: BabelFloat-windows-x64
-          path: artifacts/BabelFloat-windows-x64.zip
+          path: artifacts/BabelFloat-*.zip
 
   build-android:
     name: Android (arm64-v8a APK + Overlay)
@@ -466,6 +491,25 @@ jobs:
               sys.exit(1)
           PY
 
+      - name: Configure Android persistent release signing (if configured)
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          if [ -n "$ANDROID_KEYSTORE_BASE64" ] && [ -n "$ANDROID_KEYSTORE_PASSWORD" ] && [ -n "$ANDROID_KEY_ALIAS" ] && [ -n "$ANDROID_KEY_PASSWORD" ]; then
+            echo "$ANDROID_KEYSTORE_BASE64" | base64 --decode > /tmp/babelfloat-release.p12
+            keytool -list -keystore /tmp/babelfloat-release.p12 -storetype PKCS12 -storepass "$ANDROID_KEYSTORE_PASSWORD" -alias "$ANDROID_KEY_ALIAS" >/dev/null
+            echo "ANDROID_KEYSTORE_PATH=/tmp/babelfloat-release.p12" >> "$GITHUB_ENV"
+            echo "ANDROID_KEYSTORE_PASSWORD=$ANDROID_KEYSTORE_PASSWORD" >> "$GITHUB_ENV"
+            echo "ANDROID_KEY_ALIAS=$ANDROID_KEY_ALIAS" >> "$GITHUB_ENV"
+            echo "ANDROID_KEY_PASSWORD=$ANDROID_KEY_PASSWORD" >> "$GITHUB_ENV"
+            echo "Persistent Android release signing configured (PKCS12 verified)."
+          else
+            echo "No ANDROID_KEYSTORE_* secrets found — falling back to ephemeral debug keystore."
+          fi
+
       - name: Build Android release APK (arm64-v8a)
         working-directory: app
         run: |
@@ -523,13 +567,20 @@ jobs:
 
       - name: Prepare Android artifact
         run: |
+          if [ "${GITHUB_REF_TYPE}" = "tag" ]; then
+            PKG_VERSION="${GITHUB_REF_NAME}"
+          else
+            BASE_VER="$(awk '/^version:/ {print $2; exit}' app/pubspec.yaml | cut -d+ -f1)"
+            PKG_VERSION="v${BASE_VER:-0.2.0}-${GITHUB_SHA::7}"
+          fi
           mkdir -p artifacts
-          cp app/build/app/outputs/flutter-apk/app-release.apk artifacts/BabelFloat-android-arm64.apk
+          cp app/build/app/outputs/flutter-apk/app-release.apk "artifacts/BabelFloat-${PKG_VERSION}-android-arm64-v8a.apk"
+          ls -lh artifacts/
 
       - uses: actions/upload-artifact@v4
         with:
-          name: BabelFloat-android-arm64
-          path: artifacts/BabelFloat-android-arm64.apk
+          name: BabelFloat-android-arm64-v8a
+          path: artifacts/BabelFloat-*.apk
 
   release:
     name: Publish GitHub Release

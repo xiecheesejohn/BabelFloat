@@ -16,6 +16,7 @@ import android.provider.Settings
 import android.view.WindowManager
 import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
+import androidx.core.content.FileProvider
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
@@ -23,6 +24,7 @@ import androidx.core.view.WindowInsetsControllerCompat
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
+import java.io.File
 
 class MainActivity : FlutterActivity() {
 
@@ -68,6 +70,20 @@ class MainActivity : FlutterActivity() {
                 when (call.method) {
                     "getSafeWindowInsets" -> {
                         result.success(buildSafeWindowInsetsMap())
+                    }
+
+                    "getAppVersionInfo" -> {
+                        result.success(buildAppVersionInfoMap())
+                    }
+
+                    "installAndroidApk" -> {
+                        val apkPath = call.argument<String>("apkPath") ?: ""
+                        result.success(installAndroidApk(apkPath))
+                    }
+
+                    "openUrl" -> {
+                        val url = call.argument<String>("url") ?: ""
+                        result.success(openExternalUrl(url))
                     }
 
                     "checkAndroidPermissions" -> {
@@ -243,6 +259,92 @@ class MainActivity : FlutterActivity() {
                     else -> result.notImplemented()
                 }
             }
+    }
+
+    private fun buildAppVersionInfoMap(): Map<String, Any> {
+        var versionName = "0.2.0"
+        var versionCode = 1L
+        try {
+            val pi = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                packageManager.getPackageInfo(
+                    packageName,
+                    PackageManager.PackageInfoFlags.of(0),
+                )
+            } else {
+                @Suppress("DEPRECATION")
+                packageManager.getPackageInfo(packageName, 0)
+            }
+            versionName = pi.versionName ?: versionName
+            versionCode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                pi.longVersionCode
+            } else {
+                @Suppress("DEPRECATION")
+                pi.versionCode.toLong()
+            }
+        } catch (_: Throwable) {
+        }
+        val primaryAbi = Build.SUPPORTED_ABIS.firstOrNull() ?: "arm64-v8a"
+        val canInstall = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            packageManager.canRequestPackageInstalls()
+        } else {
+            true
+        }
+        return mapOf(
+            "versionName" to versionName,
+            "versionCode" to versionCode,
+            "abi" to primaryAbi,
+            "canInstallPackages" to canInstall,
+        )
+    }
+
+    private fun installAndroidApk(apkPath: String): Map<String, Any> {
+        val file = File(apkPath)
+        if (!file.exists() || !file.isFile) {
+            return mapOf("status" to "error", "message" to "APK 文件不存在：$apkPath")
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
+            !packageManager.canRequestPackageInstalls()
+        ) {
+            try {
+                val permIntent = Intent(
+                    Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                    Uri.parse("package:$packageName"),
+                )
+                startActivity(permIntent)
+            } catch (_: Throwable) {
+                openApplicationDetailsSettings()
+            }
+            return mapOf("status" to "needs_permission")
+        }
+        return try {
+            val uri = FileProvider.getUriForFile(
+                this,
+                "$packageName.fileprovider",
+                file,
+            )
+            val intent = Intent(Intent.ACTION_VIEW).apply {
+                setDataAndType(uri, "application/vnd.android.package-archive")
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            startActivity(intent)
+            mapOf("status" to "launched")
+        } catch (e: Throwable) {
+            mapOf("status" to "error", "message" to (e.message ?: e.toString()))
+        }
+    }
+
+    private fun openExternalUrl(url: String): Boolean {
+        if (url.isBlank()) return false
+        return try {
+            val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url)).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            startActivity(intent)
+            true
+        } catch (_: Throwable) {
+            false
+        }
     }
 
     private fun buildSafeWindowInsetsMap(): Map<String, Double> {

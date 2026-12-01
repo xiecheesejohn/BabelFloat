@@ -9,6 +9,7 @@ import 'package:path_provider/path_provider.dart';
 
 import '../ffi/babel_ffi.dart';
 import '../models/babel_models.dart';
+import '../services/app_updater.dart';
 
 /// Central reactive controller bridging Rust (`BabelFfi`) and native platform
 /// channels (Windows Win32 overlay, Linux GTK3 overlay, Android ForegroundService
@@ -110,6 +111,20 @@ class BabelAppController extends ChangeNotifier {
   String? logFilePath;
   String? lastNotice;
 
+  // Cross-platform app version & self-update state
+  String appVersion = kAppVersion;
+  int appBuildNumber = kAppBuildNumber;
+  String appPlatform = Platform.operatingSystem;
+  String appArch = detectPlatformArch().arch;
+  bool checkingUpdate = false;
+  bool downloadingUpdate = false;
+  bool _cancelUpdateDownload = false;
+  double updateDownloadProgress = 0.0;
+  String updateStatus = '';
+  AppUpdateInfo? availableUpdate;
+  String? downloadedUpdatePath;
+  bool updateBannerDismissed = false;
+
   ProviderProfile get activeProvider => providers.firstWhere(
         (p) => p.id == activeProviderId,
         orElse: () => providers.first,
@@ -145,13 +160,21 @@ class BabelAppController extends ChangeNotifier {
     }
 
     if (Platform.isAndroid) {
+      await _loadAndroidVersionInfo();
       await refreshAndroidWindowInsets();
       await refreshAndroidPermissions();
       await syncAndroidDownloadState();
+    } else {
+      final info = detectPlatformArch();
+      appPlatform = info.platform;
+      appArch = info.arch;
     }
 
     initialized = true;
     notifyListeners();
+
+    // Non-blocking silent startup update check
+    unawaited(checkForUpdates(silent: true));
   }
 
   File get _settingsFile => File(p.join(dataDir, 'settings.json'));
@@ -611,7 +634,7 @@ class BabelAppController extends ChangeNotifier {
     for (var hop = 0; hop < 8; hop++) {
       final req = await client.getUrl(current);
       req.followRedirects = false;
-      req.headers.set(HttpHeaders.userAgentHeader, 'BabelFloat/0.2.0');
+      req.headers.set(HttpHeaders.userAgentHeader, 'BabelFloat/$kAppVersion');
       if (existingBytes > 0) {
         req.headers.set(HttpHeaders.rangeHeader, 'bytes=$existingBytes-');
       }
@@ -1543,6 +1566,269 @@ class BabelAppController extends ChangeNotifier {
     overlayOpacity = v.clamp(0.35, 0.96);
     notifyListeners();
     _saveSettings();
+  }
+
+  // ---- Cross-platform in-app update checking, download & install ----
+
+  Future<void> _loadAndroidVersionInfo() async {
+    if (!Platform.isAndroid) return;
+    try {
+      final raw = await _platformChannel
+          .invokeMapMethod<dynamic, dynamic>('getAppVersionInfo');
+      if (raw != null) {
+        final vn = (raw['versionName'] as String? ?? '').trim();
+        if (vn.isNotEmpty) appVersion = vn;
+        appBuildNumber = (raw['versionCode'] as num?)?.toInt() ?? appBuildNumber;
+        final abi = (raw['abi'] as String? ?? '').trim();
+        final info = detectPlatformArch(androidAbiOverride: abi);
+        appPlatform = info.platform;
+        appArch = info.arch;
+      }
+    } catch (_) {
+      final info = detectPlatformArch();
+      appPlatform = info.platform;
+      appArch = info.arch;
+    }
+  }
+
+  void dismissUpdateBanner() {
+    updateBannerDismissed = true;
+    notifyListeners();
+  }
+
+  Future<void> checkForUpdates({bool silent = false}) async {
+    if (checkingUpdate) return;
+    checkingUpdate = true;
+    if (!silent) {
+      updateStatus = t('正在检查 GitHub 最新版本...', 'Checking GitHub Releases...');
+      notifyListeners();
+    }
+    try {
+      final latest = await fetchLatestRelease(
+        platform: appPlatform,
+        arch: appArch,
+        currentVersion: appVersion,
+      );
+      if (latest == null) {
+        if (!silent) {
+          updateStatus = t('暂未找到发布版本', 'No releases found yet');
+        }
+      } else if (compareSemver(latest.version, appVersion) > 0) {
+        availableUpdate = latest;
+        updateBannerDismissed = false;
+        updateStatus = t(
+          '发现新版本 ${latest.tagName}${latest.formattedSize.isNotEmpty ? '（${latest.formattedSize}）' : ''}',
+          'Update available: ${latest.tagName}${latest.formattedSize.isNotEmpty ? ' (${latest.formattedSize})' : ''}',
+        );
+      } else {
+        availableUpdate = null;
+        if (!silent) {
+          updateStatus = t(
+            '当前已是最新版本 (v$appVersion · $appArch)',
+            'You are up to date (v$appVersion · $appArch)',
+          );
+        }
+      }
+    } catch (e) {
+      if (!silent) {
+        updateStatus = t(
+          '检查更新失败：$e',
+          'Update check failed: $e',
+        );
+      }
+    } finally {
+      checkingUpdate = false;
+      notifyListeners();
+    }
+  }
+
+  void cancelUpdateDownload() {
+    _cancelUpdateDownload = true;
+    notifyListeners();
+  }
+
+  Future<Directory> _resolveUpdatesDir() async {
+    if (Platform.isAndroid) {
+      try {
+        final ext = await getExternalStorageDirectory();
+        if (ext != null) {
+          final dir = Directory(p.join(ext.path, 'updates'));
+          await dir.create(recursive: true);
+          return dir;
+        }
+      } catch (_) {}
+      final sup = await getApplicationSupportDirectory();
+      final dir = Directory(p.join(sup.path, 'updates'));
+      await dir.create(recursive: true);
+      return dir;
+    }
+    try {
+      final dl = await getDownloadsDirectory();
+      if (dl != null) {
+        await dl.create(recursive: true);
+        return dl;
+      }
+    } catch (_) {}
+    final sup = await getApplicationSupportDirectory();
+    final dir = Directory(p.join(sup.path, 'updates'));
+    await dir.create(recursive: true);
+    return dir;
+  }
+
+  Future<void> downloadAndInstallUpdate() async {
+    final upd = availableUpdate;
+    if (upd == null || downloadingUpdate) return;
+    final url = upd.assetUrl;
+    final name = upd.assetName;
+    if (url == null || url.isEmpty || name == null || name.isEmpty) {
+      await openReleasePage();
+      return;
+    }
+
+    downloadingUpdate = true;
+    _cancelUpdateDownload = false;
+    updateDownloadProgress = 0.0;
+    updateStatus = t('正在连接下载 $name...', 'Downloading $name...');
+    notifyListeners();
+
+    final client = HttpClient()
+      ..connectionTimeout = const Duration(seconds: 20)
+      ..userAgent = 'BabelFloat/$appVersion';
+    try {
+      final dir = await _resolveUpdatesDir();
+      final dest = File(p.join(dir.path, name));
+      var lastNotifyMs = 0;
+      await downloadFileResumable(
+        client: client,
+        url: url,
+        destFile: dest,
+        isCancelled: () => _cancelUpdateDownload,
+        onProgress: (received, total) {
+          final now = DateTime.now().millisecondsSinceEpoch;
+          if (now - lastNotifyMs < 150 && (total <= 0 || received < total)) {
+            return;
+          }
+          lastNotifyMs = now;
+          if (total > 0) {
+            updateDownloadProgress = (received / total).clamp(0.0, 1.0);
+            final rMb = (received / (1024 * 1024)).toStringAsFixed(1);
+            final tMb = (total / (1024 * 1024)).toStringAsFixed(1);
+            updateStatus = t(
+              '下载更新 $name：$rMb / $tMb MB (${(updateDownloadProgress * 100).round()}%)',
+              'Downloading $name: $rMb / $tMb MB (${(updateDownloadProgress * 100).round()}%)',
+            );
+          } else {
+            final rMb = (received / (1024 * 1024)).toStringAsFixed(1);
+            updateStatus = t('下载更新 $name：$rMb MB...', 'Downloading $name: $rMb MB...');
+          }
+          notifyListeners();
+        },
+      );
+
+      downloadedUpdatePath = dest.path;
+      updateDownloadProgress = 1.0;
+      downloadingUpdate = false;
+      notifyListeners();
+
+      await installDownloadedUpdate();
+    } catch (e) {
+      downloadingUpdate = false;
+      if (_cancelUpdateDownload) {
+        updateStatus = t('已暂停更新下载（已保留断点缓存）', 'Update download paused (progress saved)');
+      } else {
+        updateStatus = t('下载更新失败：$e', 'Update download failed: $e');
+      }
+      notifyListeners();
+    } finally {
+      client.close(force: true);
+    }
+  }
+
+  Future<void> installDownloadedUpdate() async {
+    final path = downloadedUpdatePath;
+    if (path == null || !File(path).existsSync()) {
+      updateStatus = t('未找到已下载的安装包，请重新下载', 'Downloaded package not found');
+      notifyListeners();
+      return;
+    }
+
+    if (Platform.isAndroid) {
+      try {
+        final raw = await _platformChannel.invokeMapMethod<dynamic, dynamic>(
+          'installAndroidApk',
+          {'apkPath': path},
+        );
+        final status = raw?['status'] as String? ?? 'error';
+        if (status == 'launched') {
+          updateStatus = t(
+            '已调起系统安装器（若提示签名不一致，请先卸载旧版后再安装）',
+            'System installer launched (if signature mismatch occurs, uninstall old version first)',
+          );
+        } else if (status == 'needs_permission') {
+          updateStatus = t(
+            '请在系统设置中允许 BabelFloat「安装未知应用」，返回后点击「立即安装」',
+            'Allow "Install unknown apps" for BabelFloat, then return and tap Install',
+          );
+        } else {
+          updateStatus = t(
+            '调起安装失败：${raw?['message'] ?? 'unknown'}',
+            'Installer error: ${raw?['message'] ?? 'unknown'}',
+          );
+        }
+      } catch (e) {
+        updateStatus = t('调起安装失败：$e', 'Installer error: $e');
+      }
+    } else if (Platform.isWindows) {
+      try {
+        await Process.start('explorer.exe', ['/select,', path], runInShell: false);
+        updateStatus = t(
+          '安装包已下载并定位：$path（解压覆盖原目录即可更新）',
+          'Update saved & revealed: $path (extract over app folder to update)',
+        );
+      } catch (e) {
+        updateStatus = t('已下载到 $path（请手动打开解压）：$e', 'Saved to $path: $e');
+      }
+    } else if (Platform.isLinux) {
+      try {
+        await Process.start('xdg-open', [File(path).parent.path], runInShell: false);
+        updateStatus = t(
+          '安装包已下载到：$path（已打开所在目录）',
+          'Update saved to: $path (folder opened)',
+        );
+      } catch (e) {
+        updateStatus = t('已下载到 $path：$e', 'Saved to $path: $e');
+      }
+    } else if (Platform.isMacOS) {
+      try {
+        await Process.start('open', [path], runInShell: false);
+        updateStatus = t(
+          '已下载并打开安装包：$path',
+          'Downloaded & opened installer: $path',
+        );
+      } catch (e) {
+        updateStatus = t('已下载到 $path：$e', 'Saved to $path: $e');
+      }
+    }
+    notifyListeners();
+  }
+
+  Future<void> openReleasePage() async {
+    final url = availableUpdate?.htmlUrl ??
+        'https://github.com/$kGithubRepo/releases/latest';
+    try {
+      if (Platform.isAndroid) {
+        await _platformChannel.invokeMethod('openUrl', {'url': url});
+      } else if (Platform.isWindows) {
+        await Process.start('cmd', ['/c', 'start', '', url], runInShell: false);
+      } else if (Platform.isLinux) {
+        await Process.start('xdg-open', [url], runInShell: false);
+      } else if (Platform.isMacOS) {
+        await Process.start('open', [url], runInShell: false);
+      }
+    } catch (e) {
+      lastNotice = t('请手动访问：$url', 'Open manually: $url');
+      notifyListeners();
+    }
   }
 
   @override

@@ -14,6 +14,17 @@ MACOS_DIR="$CONTENTS/MacOS"
 FRAMEWORKS="$CONTENTS/Frameworks"
 RESOURCES="$CONTENTS/Resources"
 
+# Sync version & build number from app/pubspec.yaml (overridable via env vars)
+PUBSPEC_VER="$(awk '/^version:/ {print $2; exit}' "$ROOT/app/pubspec.yaml" 2>/dev/null || echo "0.2.0+2")"
+APP_VERSION="${BABELFLOAT_VERSION:-${PUBSPEC_VER%%+*}}"
+APP_VERSION="${APP_VERSION#v}"
+APP_BUILD="${BABELFLOAT_BUILD:-${PUBSPEC_VER##*+}}"
+if [[ "$APP_BUILD" == "$PUBSPEC_VER" || -z "$APP_BUILD" ]]; then
+  APP_BUILD="1"
+fi
+ARCH_TAG="arm64"
+echo "Building BabelFloat macOS v${APP_VERSION} (build ${APP_BUILD}, ${ARCH_TAG})"
+
 echo "=== 1. Compiling native macOS SwiftUI/AppKit binary ==="
 rm -rf "$APP_DIR"
 mkdir -p "$MACOS_DIR" "$FRAMEWORKS" "$RESOURCES/models"
@@ -62,8 +73,8 @@ if [[ -f "$ROOT/assets/AppIcon.icns" ]]; then
   cp "$ROOT/assets/AppIcon.icns" "$RESOURCES/AppIcon.icns"
 fi
 
-echo "=== 4. Writing Info.plist & ad-hoc codesigning ==="
-cat > "$CONTENTS/Info.plist" <<'EOF'
+echo "=== 4. Writing Info.plist & codesigning ==="
+cat > "$CONTENTS/Info.plist" <<EOF
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
@@ -79,9 +90,9 @@ cat > "$CONTENTS/Info.plist" <<'EOF'
   <key>CFBundlePackageType</key>
   <string>APPL</string>
   <key>CFBundleShortVersionString</key>
-  <string>0.2.0</string>
+  <string>${APP_VERSION}</string>
   <key>CFBundleVersion</key>
-  <string>2</string>
+  <string>${APP_BUILD}</string>
   <key>LSMinimumSystemVersion</key>
   <string>13.0</string>
   <key>NSMicrophoneUsageDescription</key>
@@ -122,10 +133,12 @@ if [[ "${1:-}" == "--dmg" ]]; then
   DMG_WORK="$(mktemp -d)"
   cp -a "$APP_DIR" "$DMG_WORK/BabelFloat.app"
   ln -s /Applications "$DMG_WORK/Applications"
-  rm -f "$ROOT/dist/BabelFloat.dmg"
-  hdiutil create -volname "BabelFloat" -srcfolder "$DMG_WORK" -fs HFS+ -format UDZO -ov "$ROOT/dist/BabelFloat.dmg" >/dev/null
+  DMG_TAG="${BABELFLOAT_DMG_TAG:-v${APP_VERSION}}"
+  DMG_OUT="$ROOT/dist/BabelFloat-${DMG_TAG}-macos-${ARCH_TAG}.dmg"
+  rm -f "$DMG_OUT" "$ROOT/dist/BabelFloat.dmg"
+  hdiutil create -volname "BabelFloat ${DMG_TAG}" -srcfolder "$DMG_WORK" -fs HFS+ -format UDZO -ov "$DMG_OUT" >/dev/null
   rm -rf "$DMG_WORK"
-  echo "Created DMG: $ROOT/dist/BabelFloat.dmg"
+  echo "Created DMG: $DMG_OUT"
 fi
 
 echo ""

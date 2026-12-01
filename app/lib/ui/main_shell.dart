@@ -464,6 +464,60 @@ class _MainShellState extends State<MainShell> with WidgetsBindingObserver {
                   ],
                 ),
               ),
+              if (c.availableUpdate != null && !c.updateBannerDismissed)
+                Container(
+                  key: const Key('app_update_banner'),
+                  width: double.infinity,
+                  color: const Color(0xFF0C2D48),
+                  padding: EdgeInsets.fromLTRB(
+                    leftInset + 14,
+                    7,
+                    rightInset + 10,
+                    7,
+                  ),
+                  child: Row(
+                    children: [
+                      const Icon(Icons.system_update_rounded,
+                          size: 16, color: Color(0xFF38BDF8)),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: Text(
+                          c.t(
+                            '发现新版本 ${c.availableUpdate!.tagName}（当前 v${c.appVersion}）',
+                            'Update available: ${c.availableUpdate!.tagName} (current v${c.appVersion})',
+                          ),
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(
+                            color: Color(0xFFE0F2FE),
+                            fontSize: 12,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                      ),
+                      const SizedBox(width: 6),
+                      TextButton(
+                        style: TextButton.styleFrom(
+                          visualDensity: VisualDensity.compact,
+                          padding: const EdgeInsets.symmetric(
+                              horizontal: 8, vertical: 2),
+                          foregroundColor: const Color(0xFF38BDF8),
+                        ),
+                        onPressed: () => setState(() => _tabIndex = 2),
+                        child: Text(c.t('去更新', 'Update')),
+                      ),
+                      InkWell(
+                        borderRadius: BorderRadius.circular(6),
+                        onTap: c.dismissUpdateBanner,
+                        child: const Padding(
+                          padding: EdgeInsets.all(4),
+                          child: Icon(Icons.close,
+                              size: 15, color: Colors.white54),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
               if (c.lastNotice != null)
                 Container(
                   width: double.infinity,
@@ -1911,7 +1965,197 @@ class _MainShellState extends State<MainShell> with WidgetsBindingObserver {
             ],
           ),
         ),
+        const SizedBox(height: 16),
+
+        // 6. Cross-Platform App Version & In-App Update Card
+        _buildAppUpdateCard(context, c, isCompact: isCompact),
       ],
+    );
+  }
+
+  Widget _buildAppUpdateCard(
+    BuildContext context,
+    BabelAppController c, {
+    required bool isCompact,
+  }) {
+    final upd = c.availableUpdate;
+    final hasDownloaded =
+        c.downloadedUpdatePath != null && File(c.downloadedUpdatePath!).existsSync();
+    return _SectionCard(
+      key: const Key('app_update_card'),
+      title: c.t('应用版本与在线更新', 'App Version & Updates'),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Wrap(
+            spacing: 10,
+            runSpacing: 8,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            alignment: WrapAlignment.spaceBetween,
+            children: [
+              Text(
+                c.t(
+                  '当前版本：v${c.appVersion} (build ${c.appBuildNumber}) · ${c.appPlatform}-${c.appArch}',
+                  'Current: v${c.appVersion} (build ${c.appBuildNumber}) · ${c.appPlatform}-${c.appArch}',
+                ),
+                style: const TextStyle(fontSize: 12.5, color: Colors.white70),
+              ),
+              OutlinedButton.icon(
+                onPressed: c.checkingUpdate || c.downloadingUpdate
+                    ? null
+                    : () => c.checkForUpdates(silent: false),
+                icon: Icon(
+                  c.checkingUpdate
+                      ? Icons.hourglass_top_rounded
+                      : Icons.system_update_alt_rounded,
+                  size: 16,
+                ),
+                label: Text(
+                  c.checkingUpdate
+                      ? c.t('检查中...', 'Checking...')
+                      : c.t('检查更新', 'Check Updates'),
+                ),
+              ),
+            ],
+          ),
+          if (c.updateStatus.isNotEmpty) ...[
+            const SizedBox(height: 8),
+            Text(
+              c.updateStatus,
+              style: const TextStyle(fontSize: 12, color: Color(0xFF7DD3FC)),
+            ),
+          ],
+          if (upd != null) ...[
+            const SizedBox(height: 10),
+            Container(
+              width: double.infinity,
+              padding: const EdgeInsets.all(12),
+              decoration: BoxDecoration(
+                color: const Color(0xFF101826),
+                borderRadius: BorderRadius.circular(10),
+                border: Border.all(
+                    color: const Color(0xFF38BDF8).withValues(alpha: 0.32)),
+              ),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    c.t(
+                      '最新版本：${upd.tagName}${upd.assetName != null ? ' · ${upd.assetName}' : ''}${upd.formattedSize.isNotEmpty ? ' (${upd.formattedSize})' : ''}',
+                      'Latest: ${upd.tagName}${upd.assetName != null ? ' · ${upd.assetName}' : ''}${upd.formattedSize.isNotEmpty ? ' (${upd.formattedSize})' : ''}',
+                    ),
+                    style: const TextStyle(
+                      fontSize: 13,
+                      fontWeight: FontWeight.w600,
+                      color: Color(0xFF38BDF8),
+                    ),
+                  ),
+                  if (upd.releaseNotes.isNotEmpty) ...[
+                    const SizedBox(height: 6),
+                    ConstrainedBox(
+                      constraints: const BoxConstraints(maxHeight: 110),
+                      child: SingleChildScrollView(
+                        child: Text(
+                          upd.releaseNotes,
+                          style: const TextStyle(
+                            fontSize: 11.5,
+                            color: Colors.white70,
+                            height: 1.4,
+                          ),
+                        ),
+                      ),
+                    ),
+                  ],
+                  const SizedBox(height: 10),
+                  if (c.downloadingUpdate) ...[
+                    LinearProgressIndicator(value: c.updateDownloadProgress),
+                    const SizedBox(height: 6),
+                    Align(
+                      alignment: Alignment.centerRight,
+                      child: TextButton(
+                        onPressed: c.cancelUpdateDownload,
+                        child: Text(c.t('暂停下载', 'Pause Download')),
+                      ),
+                    ),
+                  ] else if (isCompact) ...[
+                    SizedBox(
+                      width: double.infinity,
+                      child: FilledButton.icon(
+                        onPressed: hasDownloaded
+                            ? c.installDownloadedUpdate
+                            : c.downloadAndInstallUpdate,
+                        icon: Icon(
+                          hasDownloaded
+                              ? Icons.install_mobile_rounded
+                              : Icons.download_rounded,
+                          size: 16,
+                        ),
+                        label: Text(
+                          hasDownloaded
+                              ? c.t('立即安装已下载安装包', 'Install Downloaded Package')
+                              : (Platform.isAndroid
+                                  ? c.t('下载并安装更新 (.apk)', 'Download & Install (.apk)')
+                                  : c.t('下载新版本安装包', 'Download Update')),
+                        ),
+                      ),
+                    ),
+                    const SizedBox(height: 6),
+                    SizedBox(
+                      width: double.infinity,
+                      child: OutlinedButton.icon(
+                        onPressed: c.openReleasePage,
+                        icon: const Icon(Icons.open_in_new_rounded, size: 15),
+                        label: Text(c.t('打开 GitHub 发布页', 'Open GitHub Release')),
+                      ),
+                    ),
+                  ] else
+                    Wrap(
+                      spacing: 8,
+                      runSpacing: 8,
+                      children: [
+                        FilledButton.icon(
+                          onPressed: hasDownloaded
+                              ? c.installDownloadedUpdate
+                              : c.downloadAndInstallUpdate,
+                          icon: Icon(
+                            hasDownloaded
+                                ? Icons.install_desktop_rounded
+                                : Icons.download_rounded,
+                            size: 16,
+                          ),
+                          label: Text(
+                            hasDownloaded
+                                ? c.t('打开已下载安装包', 'Open Downloaded Package')
+                                : c.t('下载新版本安装包', 'Download Update'),
+                          ),
+                        ),
+                        OutlinedButton.icon(
+                          onPressed: c.openReleasePage,
+                          icon: const Icon(Icons.open_in_new_rounded, size: 15),
+                          label: Text(c.t('打开 GitHub 发布页', 'Open GitHub Release')),
+                        ),
+                      ],
+                    ),
+                ],
+              ),
+            ),
+          ] else ...[
+            const SizedBox(height: 6),
+            TextButton.icon(
+              style: TextButton.styleFrom(
+                padding: EdgeInsets.zero,
+                visualDensity: VisualDensity.compact,
+              ),
+              onPressed: c.openReleasePage,
+              icon: const Icon(Icons.open_in_new_rounded, size: 14),
+              label: Text(
+                c.t('前往 GitHub Releases 查看全部版本', 'View all releases on GitHub'),
+                style: const TextStyle(fontSize: 12),
+              ),
+            ),
+          ],
+        ],
+      ),
     );
   }
 
